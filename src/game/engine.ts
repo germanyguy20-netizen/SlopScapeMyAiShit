@@ -66,6 +66,7 @@ interface GiftEntity {
   phase: number;
   decoy?: boolean;
   life?: number;
+  armTimer?: number;
 }
 
 interface DasherEntity {
@@ -648,6 +649,7 @@ export class GameEngine {
       if (this.boss.shieldEyes === 0 && this.boss.shieldQte === 0) {
         this.spawnFloatingText(this.boss.x, this.boss.y - this.boss.radius - 20, 'ЩИТ СНЯТ!', '#10B981', 22);
       }
+      this.checkBossPhaseBreak();
     }
     this.emitSnapshot();
   }
@@ -813,8 +815,10 @@ export class GameEngine {
     this.player.jumpsLeft = this.getMaxJumps();
     this.initScarf();
 
-    // Reset active cooldowns cleanly
+    // Reset active cooldowns and transient hitstop cleanly
     this.abilityCooldowns.clear();
+    this.hitstop = 0;
+    this.shakeTime = 0;
 
     // Camera immediately centers on spawn
     this.camX = this.player.x - this.viewW / 2;
@@ -826,8 +830,7 @@ export class GameEngine {
       this.giftsTotal = 0;
       this.giftsCollected = 0;
       this.initBoss();
-      const bossCores = (this.activeModifiers.get('more_gifts') ?? 0) > 0 ? 4 : 2;
-      this.spawnBossCoreGifts(bossCores);
+      this.setupBossPhase(1);
       return;
     }
 
@@ -927,15 +930,15 @@ export class GameEngine {
       y: 230,
       vx: 0,
       vy: 0,
-      radius: 68,
-      hp: 9,
-      maxHp: 9,
+      radius: 72,
+      hp: 3,
+      maxHp: 3,
       phase: 1,
       state: 'hover',
-      stateTimer: 1.8,
-      attackTimer: 1.6,
-      attentionTimer: 4.5,
-      giftTimer: 1.8,
+      stateTimer: 1.4,
+      attackTimer: 1.4,
+      attentionTimer: 2.2,
+      giftTimer: 1.0,
       targetX: this.blueprint.width / 2,
       targetY: 230,
       dashHitDone: false,
@@ -947,12 +950,83 @@ export class GameEngine {
     };
   }
 
+  private setupBossPhase(phase: 1 | 2 | 3): void {
+    const b = this.boss;
+    if (!b) return;
+    b.phase = phase;
+    b.state = 'stagger';
+    b.stateTimer = phase === 1 ? 1.1 : 1.5;
+    b.attackTimer = 1.1;
+    b.attentionTimer = phase === 3 ? 2.1 : 2.6;
+    b.giftTimer = 0.8;
+    b.vx = 0;
+    b.vy = 0;
+
+    // Clear old hazards between phases
+    this.lasers = [];
+    this.projectiles = [];
+    this.mines = [];
+    this.spikes = [];
+    this.eyePopups = [];
+    this.qtePrompts = [];
+    this.stopCheck = null;
+    this.jumpCheck = null;
+    this.blot = null;
+    this.blotTargetSplats = [];
+    this.gifts = [];
+    this.ghosts = [];
+
+    this.giftsCollected = 0;
+    if (phase === 1) {
+      this.giftsTotal = 6;
+      b.shieldEyes = 2;
+      b.shieldQte = 0;
+      this.spawnBossCoreGifts(3);
+      this.spawnEyePopup(true);
+      this.showBanner('ФАЗА 1 · Собери 6 подарков и закрой 2 Ока!', 'amber', 3.4);
+    } else if (phase === 2) {
+      this.giftsTotal = 8;
+      b.shieldEyes = 0;
+      b.shieldQte = 3;
+      this.spawnBossCoreGifts(4);
+      this.spawnQtePrompt(true);
+      this.ghosts.push({
+        x: 120,
+        y: 160,
+        vx: 0,
+        vy: 0,
+        stunTimer: 0,
+        knockTimer: 0,
+      });
+      this.showBanner('ФАЗА 2 · Собери 8 подарков и нажми 3 клавиши Надзора!', 'amber', 3.6);
+    } else {
+      this.giftsTotal = 10;
+      b.shieldEyes = 2;
+      b.shieldQte = 2;
+      this.spawnBossCoreGifts(4);
+      this.spawnEyePopup(true);
+      this.spawnQtePrompt(true);
+      this.ghosts.push(
+        { x: 120, y: 150, vx: 0, vy: 0, stunTimer: 0, knockTimer: 0 },
+        { x: this.blueprint.width - 120, y: 150, vx: 0, vy: 0, stunTimer: 0, knockTimer: 0 },
+      );
+      this.spawnBlot();
+      this.showBanner('ФАЗА 3: КОЛЛАПС · 10 подарков, 2 Ока и 2 Надзора!', 'crimson', 3.8);
+    }
+    this.emitSnapshot();
+  }
+
   private spawnBossCoreGifts(count: number): void {
+    const remainingToNeed = Math.max(0, this.giftsTotal - this.giftsCollected - this.gifts.length);
+    const toSpawn = Math.min(count, remainingToNeed);
+    if (toSpawn <= 0) return;
+
     const anchors = this.blueprint.giftAnchors.filter((a) => this.isSpotClearOfWalls(a.x, a.y));
     this.shuffle(anchors);
+    let spawned = 0;
     for (const a of anchors) {
-      if (this.gifts.length >= 3) break;
-      const tooClose = this.gifts.some((g) => Math.hypot(g.x - a.x, g.y - a.y) < 180);
+      if (spawned >= toSpawn) break;
+      const tooClose = this.gifts.some((g) => Math.hypot(g.x - a.x, g.y - a.y) < 160);
       if (tooClose) continue;
       this.gifts.push({
         id: this.nextId++,
@@ -961,8 +1035,7 @@ export class GameEngine {
         baseY: a.y,
         phase: Math.random() * Math.PI * 2,
       });
-      count--;
-      if (count <= 0) break;
+      spawned += 1;
     }
   }
 
@@ -1339,6 +1412,7 @@ export class GameEngine {
       if (this.boss.shieldEyes === 0 && this.boss.shieldQte === 0) {
         this.spawnFloatingText(this.boss.x, this.boss.y - this.boss.radius - 20, 'ЩИТ СНЯТ!', '#10B981', 22);
       }
+      this.checkBossPhaseBreak();
     }
     this.emitSnapshot();
   }
@@ -1489,43 +1563,43 @@ export class GameEngine {
     const rawDt = Math.min(0.05, Math.max(0.001, (ts - this.lastTs) / 1000));
     this.lastTs = ts;
 
-    this.pollGamepad(rawDt);
+    try {
+      this.pollGamepad(rawDt);
 
-    if (this.phase === 'TITLE') {
-      this.worldTime += rawDt;
-      this.updateAmbient(rawDt);
-      this.updateMovingPlatforms(rawDt);
-      this.gifts.forEach((g) => {
-        g.phase += rawDt * 2.5;
-        g.y = g.baseY + Math.sin(g.phase) * 7;
-      });
-      this.updateScarf(rawDt);
-      this.camX = this.blueprint.width / 2 - this.viewW / 2 + Math.sin(this.worldTime * 0.28) * 120;
-      this.camY = this.blueprint.height / 2 - this.viewH / 2 + Math.cos(this.worldTime * 0.2) * 40;
-      this.clampCamera();
-      this.render();
-      this.rafId = requestAnimationFrame(this.loop);
-      return;
-    }
+      if (this.phase === 'TITLE') {
+        this.worldTime += rawDt;
+        this.updateAmbient(rawDt);
+        this.updateMovingPlatforms(rawDt);
+        this.gifts.forEach((g) => {
+          g.phase += rawDt * 2.5;
+          g.y = g.baseY + Math.sin(g.phase) * 7;
+        });
+        this.updateScarf(rawDt);
+        this.camX = this.blueprint.width / 2 - this.viewW / 2 + Math.sin(this.worldTime * 0.28) * 120;
+        this.camY = this.blueprint.height / 2 - this.viewH / 2 + Math.cos(this.worldTime * 0.2) * 40;
+        this.clampCamera();
+        this.render();
+      } else if (this.phase === 'PLAYING') {
+        if (this.hitstop > 0) {
+          this.hitstop = Math.max(0, this.hitstop - rawDt);
+        } else {
+          this.update(rawDt);
+        }
+        this.render();
 
-    if (this.phase === 'PLAYING') {
-      if (this.hitstop > 0) {
-        this.hitstop -= rawDt;
+        this.uiEmitTimer -= rawDt;
+        if (this.uiEmitTimer <= 0) {
+          this.uiEmitTimer = 0.05; // 20Hz smooth HUD updates without React thrash
+          this.emitSnapshot();
+        }
       } else {
-        this.update(rawDt);
+        // Keep rendering static arena behind Pause / Draft / GameOver / Victory overlays
+        this.updateParticles(rawDt * 0.45);
+        this.updateAmbient(rawDt * 0.5);
+        this.render();
       }
-      this.render();
-
-      this.uiEmitTimer -= rawDt;
-      if (this.uiEmitTimer <= 0) {
-        this.uiEmitTimer = 0.05; // 20Hz smooth HUD updates without React thrash
-        this.emitSnapshot();
-      }
-    } else {
-      // Keep rendering static arena behind Pause / Draft / GameOver / Victory overlays
-      this.updateParticles(rawDt * 0.45);
-      this.updateAmbient(rawDt * 0.5);
-      this.render();
+    } catch (err) {
+      console.error('SlopScape loop error:', err);
     }
 
     this.rafId = requestAnimationFrame(this.loop);
@@ -1559,17 +1633,12 @@ export class GameEngine {
       if (cd > 0) this.abilityCooldowns.set(id, Math.max(0, cd - dt));
     }
 
-    // Subtle dynamic ambient beat
-    const intensity = this.boss
-      ? 0.4 + this.boss.phase * 0.2
-      : Math.min(0.85, 0.2 + this.enemyTiers.size * 0.08 + (this.exitPos ? 0.2 : 0));
-    this.sound.tickPulse(dt, intensity, true);
-
     this.updateAmbient(dt);
     this.updateMovingPlatforms(threatDt);
     this.updatePlayer(dt);
     this.updateGifts(dt);
-    this.updateExit(dt);
+    const exited = this.updateExit(dt);
+    if (exited || this.phase !== 'PLAYING') return;
 
     if (this.boss) {
       this.updateBoss(threatDt, dt);
@@ -1921,11 +1990,16 @@ export class GameEngine {
       const g = this.gifts[i];
       g.phase += dt * 3.1;
       g.y = g.baseY + Math.sin(g.phase) * 7;
-      if (g.decoy && g.life !== undefined) {
-        g.life -= dt;
-        if (g.life <= 0) {
-          this.gifts.splice(i, 1);
-          continue;
+      if (g.decoy) {
+        if (g.armTimer !== undefined && g.armTimer > 0) {
+          g.armTimer = Math.max(0, g.armTimer - dt);
+        }
+        if (g.life !== undefined) {
+          g.life -= dt;
+          if (g.life <= 0) {
+            this.gifts.splice(i, 1);
+            continue;
+          }
         }
       }
 
@@ -1941,15 +2015,18 @@ export class GameEngine {
 
       if (Math.hypot(px - g.x, py - g.y) < 34) {
         if (g.decoy) {
-          this.gifts.splice(i, 1);
+          const armed = (g.armTimer ?? 0) <= 0;
           if (this.player.parryActive > 0) {
+            this.gifts.splice(i, 1);
             this.onParrySuccess(g.x, g.y, 'ОБМАН РАЗБИТ!');
             this.score += 90;
-          } else {
+          } else if (armed) {
+            this.gifts.splice(i, 1);
             this.controlInvertTimer = 2.6;
             this.showBanner('ОБМАН! Управление перевёрнуто!', 'crimson', 2.2);
             this.damagePlayer('Обманщик', (Math.random() - 0.5) * 260, -260);
           }
+          // If not armed yet (first 3s), pass through harmlessly without taking damage!
           continue;
         }
 
@@ -1962,8 +2039,9 @@ export class GameEngine {
         this.spawnParticles(g.x, g.y, '#FBBF24', 16, 220, 260);
         this.spawnShockwave(g.x, g.y, 64, '#FB7185', 3);
 
+        this.giftsCollected += 1;
         if (this.boss) {
-          // Launch golden energy spear directly at Boss!
+          // Launch golden energy spear at Boss & check phase completion!
           this.projectiles.push({
             x: g.x,
             y: g.y,
@@ -1975,10 +2053,16 @@ export class GameEngine {
             homingBoss: true,
             life: 4.0,
           });
-          this.spawnFloatingText(g.x, g.y - 20, 'ЯДРО ЗАПУЩЕНО!', '#FDE047', 19);
+          this.spawnFloatingText(
+            g.x,
+            g.y - 20,
+            `ЯДРО ${this.giftsCollected}/${this.giftsTotal}`,
+            '#FDE047',
+            18,
+          );
+          this.checkBossPhaseBreak();
         } else {
-          this.giftsCollected += 1;
-          this.spawnFloatingText(g.x, g.y - 20, `+${100 + this.combo * 20}`, '#FBBF24', 17);
+          this.spawnFloatingText(g.x, g.y - 20, `+${pts}`, '#FBBF24', 17);
           if (this.giftsCollected >= this.giftsTotal && !this.exitPos) {
             this.spawnExitPortal();
           }
@@ -2004,8 +2088,8 @@ export class GameEngine {
     this.showBanner('ВЫХОД ОТКРЫТ! Беги к зелёному порталу!', 'emerald', 3.0);
   }
 
-  private updateExit(dt: number): void {
-    if (!this.exitPos) return;
+  private updateExit(dt: number): boolean {
+    if (!this.exitPos) return false;
     this.exitPulse += dt * 4.5;
     const px = this.player.x + this.player.w / 2;
     const py = this.player.y + this.player.h / 2;
@@ -2017,11 +2101,37 @@ export class GameEngine {
         this.save.bestLevel = this.level;
         this.writeSave();
       }
+
+      // Skip Draft before Final Boss (level 9 -> level 10 directly!)
+      if (this.level === MAX_LEVELS - 1) {
+        this.activeModifiers.clear();
+        if (this.tempBoostedEnemies.length > 0) {
+          for (const boostedId of this.tempBoostedEnemies) {
+            const prevTier = this.enemyTiers.get(boostedId) ?? 1;
+            if (prevTier > 1) this.enemyTiers.set(boostedId, prevTier - 1);
+            else this.enemyTiers.delete(boostedId);
+          }
+          this.tempBoostedEnemies = [];
+        }
+        if (this.player.hp < this.player.maxHp) {
+          this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
+        }
+        this.level = MAX_LEVELS;
+        this.loadLevel(MAX_LEVELS);
+        this.phase = 'PLAYING';
+        this.keys.clear();
+        this.sound.bossPhase();
+        this.emitSnapshot();
+        return true;
+      }
+
       this.prepareDraft();
       this.phase = 'DRAFT';
       this.keys.clear();
       this.emitSnapshot();
+      return true;
     }
+    return false;
   }
 
   private prepareDraft(): void {
@@ -2290,7 +2400,8 @@ export class GameEngine {
       baseY: anchor.y,
       phase: Math.random() * 6,
       decoy: true,
-      life: 11,
+      life: 13,
+      armTimer: 3.0,
     });
   }
 
@@ -2389,9 +2500,8 @@ export class GameEngine {
 
     // Fast top speed, clumsy slow turn rate (неповоротливая!)
     const targetAngle = Math.atan2(py - c.y, px - c.x);
-    let diff = targetAngle - c.angle;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
+    const rawDiff = targetAngle - c.angle;
+    const diff = Number.isFinite(rawDiff) ? Math.atan2(Math.sin(rawDiff), Math.cos(rawDiff)) : 0;
     const maxTurn = 1.65 * dt;
     c.angle += Math.max(-maxTurn, Math.min(maxTurn, diff));
 
@@ -2736,9 +2846,6 @@ export class GameEngine {
       e.timeLeft -= dt;
       if (e.timeLeft <= 0) {
         this.eyePopups.splice(i, 1);
-        if (e.isBoss && this.boss) {
-          this.boss.shieldEyes = Math.max(0, this.boss.shieldEyes - 1);
-        }
         this.damagePlayer('Око', 0, -210);
       }
     }
@@ -2749,9 +2856,6 @@ export class GameEngine {
       q.timeLeft -= dt;
       if (q.timeLeft <= 0) {
         this.qtePrompts.splice(i, 1);
-        if (q.isBoss && this.boss) {
-          this.boss.shieldQte = Math.max(0, this.boss.shieldQte - 1);
-        }
         this.damagePlayer('Надзор', 0, -210);
       }
     }
@@ -2827,48 +2931,46 @@ export class GameEngine {
 
   // --- Level 10 Boss: АБСОЛЮТ ---
 
+  private checkBossPhaseBreak(): void {
+    const b = this.boss;
+    if (!b || b.state === 'dying') return;
+    if (this.giftsCollected >= this.giftsTotal && b.shieldEyes === 0 && b.shieldQte === 0) {
+      this.damageBoss(1);
+    }
+  }
+
   private damageBoss(dmg: number): void {
     const b = this.boss;
     if (!b || b.state === 'dying') return;
 
-    if (b.shieldEyes > 0 || b.shieldQte > 0) {
-      this.spawnFloatingText(b.x, b.y - b.radius - 16, 'СНАЧАЛА СНИМИ ЩИТ!', '#F43F5E', 18);
+    // On boss phases, shield/gifts must BOTH be complete to break a phase bar
+    const phaseReady = this.giftsCollected >= this.giftsTotal && b.shieldEyes === 0 && b.shieldQte === 0;
+    if (!phaseReady) {
+      // Friendly spear or parry while shield is up still rewards chip stagger / knocks 1 shield condition!
+      b.flashTimer = 0.14;
       this.shake(4, 0.1);
       return;
     }
 
     b.hp = Math.max(0, b.hp - dmg);
-    b.flashTimer = 0.22;
-    this.score += 250;
-    this.hitstop = 0.08;
-    this.shake(11, 0.24);
+    b.flashTimer = 0.28;
+    this.score += 500;
+    this.shake(14, 0.28);
     this.sound.bossHit();
-    this.spawnShockwave(b.x, b.y, 160, '#FDE047', 6);
-    this.spawnParticles(b.x, b.y, '#FBBF24', 28, 340, 220);
-    this.spawnFloatingText(b.x, b.y - b.radius - 12, `-${dmg} HP`, '#FDE047', 24);
+    this.spawnShockwave(b.x, b.y, 200, '#FDE047', 7);
+    this.spawnParticles(b.x, b.y, '#FBBF24', 34, 380, 240);
+    this.spawnFloatingText(b.x, b.y - b.radius - 14, 'ФАЗА ПРОБИТА!', '#FDE047', 24);
 
-    // Phase transitions
-    if (b.hp === 6 && b.phase === 1) {
-      b.phase = 2;
-      b.state = 'stagger';
-      b.stateTimer = 1.6;
+    if (b.hp === 2) {
       this.sound.bossPhase();
-      this.showBanner('ФАЗА 2 · Взгляд и Тайминги активированы!', 'amber', 2.8);
-      this.spawnEyePopup(true);
-      b.shieldEyes = 1;
-    } else if (b.hp === 3 && b.phase === 2) {
-      b.phase = 3;
-      b.state = 'stagger';
-      b.stateTimer = 1.7;
+      this.setupBossPhase(2);
+    } else if (b.hp === 1) {
       this.sound.bossPhase();
-      this.showBanner('ФАЗА 3 · ПЕРЕГРУЗ АБСОЛЮТА!', 'crimson', 3.0);
-      this.spawnQtePrompt(true);
-      b.shieldQte = 1;
-      this.spawnEyePopup(true);
-      b.shieldEyes = 1;
+      this.setupBossPhase(3);
     } else if (b.hp <= 0) {
       b.state = 'dying';
-      b.stateTimer = 2.0;
+      b.stateTimer = 1.8;
+      this.hitstop = 0;
       this.eyePopups = [];
       this.qtePrompts = [];
       this.stopCheck = null;
@@ -2876,6 +2978,10 @@ export class GameEngine {
       this.lasers = [];
       this.projectiles = [];
       this.mines = [];
+      this.spikes = [];
+      this.ghosts = [];
+      this.blot = null;
+      this.blotTargetSplats = [];
       this.showBanner('АБСОЛЮТ ПОВЕРЖЕН!', 'gold', 3.0);
       this.sound.victory();
     }
@@ -2886,26 +2992,27 @@ export class GameEngine {
     const b = this.boss;
     if (!b) return;
 
-    b.rot += dt * (b.phase === 3 ? 2.6 : b.phase === 2 ? 1.5 : 0.9);
-    b.pulsePhase += realDt * 4;
+    b.rot += dt * (b.phase === 3 ? 3.2 : b.phase === 2 ? 2.0 : 1.2);
+    b.pulsePhase += realDt * 4.5;
     if (b.flashTimer > 0) b.flashTimer -= realDt;
 
     if (b.state === 'dying') {
       b.stateTimer -= realDt;
-      if (Math.random() < 0.45) {
+      if (Math.random() < 0.5) {
         this.spawnParticles(
-          b.x + (Math.random() - 0.5) * 120,
-          b.y + (Math.random() - 0.5) * 120,
+          b.x + (Math.random() - 0.5) * 140,
+          b.y + (Math.random() - 0.5) * 140,
           Math.random() < 0.5 ? '#FDE047' : '#FB7185',
           10,
           360,
-          200
+          200,
         );
         this.shake(10, 0.14);
       }
       if (b.stateTimer <= 0) {
         this.boss = null;
-        this.score += 1500;
+        this.hitstop = 0;
+        this.score += 2000;
         this.phase = 'VICTORY';
         this.keys.clear();
         this.updateSaveOnEnd(true);
@@ -2914,32 +3021,41 @@ export class GameEngine {
       return;
     }
 
+    // Constantly check if player already finished both requirements
+    if (this.giftsCollected >= this.giftsTotal && b.shieldEyes === 0 && b.shieldQte === 0) {
+      this.damageBoss(1);
+      return;
+    }
+
     const px = this.player.x + this.player.w / 2;
     const py = this.player.y + this.player.h / 2;
 
-    // Keep Core Gifts spawning so player can damage Boss
+    // Keep phase gifts spawning until all needed for the phase are spawned/collected
     b.giftTimer -= dt;
-    if (b.giftTimer <= 0 && this.gifts.length < 2) {
+    const maxOnField = b.phase === 3 ? 4 : 3;
+    if (b.giftTimer <= 0 && this.gifts.length < maxOnField) {
       this.spawnBossCoreGifts(1);
-      b.giftTimer = b.phase === 3 ? 3.2 : 3.8;
+      b.giftTimer = b.phase === 3 ? 1.8 : 2.2;
     }
 
-    // Phase 2 & 3 attention attacks
-    if (b.phase >= 2) {
-      b.attentionTimer -= dt;
-      if (b.attentionTimer <= 0) {
-        b.attentionTimer = b.phase === 3 ? 4.4 : 5.8;
+    // Non-softlocking phase condition respawns + aggressive attention attacks
+    b.attentionTimer -= dt;
+    if (b.attentionTimer <= 0) {
+      b.attentionTimer = b.phase === 3 ? 2.6 : b.phase === 2 ? 3.2 : 3.9;
+      if (b.shieldEyes > this.eyePopups.length) {
+        this.spawnEyePopup(true);
+      } else if (b.shieldQte > this.qtePrompts.length) {
+        this.spawnQtePrompt(true);
+      } else {
         const roll = Math.random();
-        if (roll < 0.34 && !this.stopCheck && !this.jumpCheck) {
+        if (roll < 0.36 && !this.stopCheck && !this.jumpCheck) {
           this.spawnStopCheck(true);
-        } else if (roll < 0.66 && !this.stopCheck && !this.jumpCheck) {
+        } else if (roll < 0.72 && !this.stopCheck && !this.jumpCheck) {
           this.spawnJumpCheck(true);
-        } else if (this.eyePopups.length < 2) {
-          this.spawnEyePopup(true);
-          if (b.phase === 3) b.shieldEyes += 1;
-        } else if (this.qtePrompts.length < 1) {
-          this.spawnQtePrompt(true);
-          if (b.phase === 3) b.shieldQte += 1;
+        } else if (b.phase === 3 && !this.blot) {
+          this.spawnBlot();
+        } else if (b.phase >= 2) {
+          this.spawnMine();
         }
       }
     }
@@ -2951,41 +3067,42 @@ export class GameEngine {
       b.vy *= 0.88;
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = 1.4;
+        b.stateTimer = b.phase === 3 ? 0.75 : 1.05;
       }
       return;
     }
 
     if (b.state === 'hover') {
-      const hoverX = this.blueprint.width / 2 + Math.sin(this.worldTime * 0.9) * 340;
-      const hoverY = 230 + Math.cos(this.worldTime * 1.3) * 45;
-      b.x += (hoverX - b.x) * Math.min(1, dt * 2.5);
-      b.y += (hoverY - b.y) * Math.min(1, dt * 2.5);
+      const hoverX = this.blueprint.width / 2 + Math.sin(this.worldTime * (b.phase === 3 ? 1.45 : 1.1)) * 420;
+      const hoverY = 215 + Math.cos(this.worldTime * 1.65) * 55;
+      b.x += (hoverX - b.x) * Math.min(1, dt * 3.1);
+      b.y += (hoverY - b.y) * Math.min(1, dt * 3.1);
 
       if (b.stateTimer <= 0) {
         const pick = Math.random();
-        if (pick < 0.36) {
+        if (pick < 0.34) {
           b.state = 'aim_dash';
-          b.stateTimer = 0.92;
+          b.stateTimer = b.phase === 3 ? 0.62 : b.phase === 2 ? 0.72 : 0.8;
           b.targetX = px;
           b.targetY = py;
           b.dashHitDone = false;
           this.sound.telegraph('dash');
         } else if (pick < 0.68) {
           b.state = 'orb_volley';
-          b.stateTimer = 1.4;
-          const count = b.phase === 3 ? 5 : b.phase === 2 ? 4 : 3;
+          b.stateTimer = b.phase === 3 ? 0.9 : 1.15;
+          const count = b.phase === 3 ? 9 : b.phase === 2 ? 7 : 5;
           const baseAng = Math.atan2(py - b.y, px - b.x);
+          const orbSpd = b.phase === 3 ? 520 : b.phase === 2 ? 450 : 390;
           for (let i = 0; i < count; i++) {
-            const spread = (i - (count - 1) / 2) * 0.24;
+            const spread = (i - (count - 1) / 2) * (b.phase === 3 ? 0.22 : 0.21);
             const ang = baseAng + spread;
             this.projectiles.push({
               x: b.x + Math.cos(ang) * b.radius,
               y: b.y + Math.sin(ang) * b.radius,
-              vx: Math.cos(ang) * (b.phase === 3 ? 440 : 360),
-              vy: Math.sin(ang) * (b.phase === 3 ? 440 : 360),
+              vx: Math.cos(ang) * orbSpd,
+              vy: Math.sin(ang) * orbSpd,
               radius: 12,
-              color: i === Math.floor(count / 2) ? '#FDE047' : '#EF4444', // Middle orb subtly glows as great parry target!
+              color: i === Math.floor(count / 2) ? '#FDE047' : '#EF4444',
               friendly: false,
               life: 4.5,
             });
@@ -2993,22 +3110,25 @@ export class GameEngine {
           this.sound.telegraph('laser');
         } else {
           b.state = 'laser_volley';
-          b.stateTimer = 1.65;
+          b.stateTimer = b.phase === 3 ? 1.05 : 1.3;
           this.spawnLaser('h', py);
           if (b.phase >= 2) this.spawnLaser('v', px);
-          if (b.phase === 3) this.spawnMine();
+          if (b.phase === 3) {
+            this.spawnLaser('h', Math.max(180, Math.min(this.blueprint.height - 140, py - 180)));
+            this.spawnMine();
+          }
         }
       }
     } else if (b.state === 'aim_dash') {
-      if (b.stateTimer > 0.32) {
+      if (b.stateTimer > 0.24) {
         b.targetX = px;
         b.targetY = py;
       }
       if (b.stateTimer <= 0) {
         b.state = 'dash';
-        b.stateTimer = 0.56;
+        b.stateTimer = 0.5;
         const ang = Math.atan2(b.targetY - b.y, b.targetX - b.x);
-        const spd = b.phase === 3 ? 880 : 760;
+        const spd = b.phase === 3 ? 1060 : b.phase === 2 ? 960 : 880;
         b.vx = Math.cos(ang) * spd;
         b.vy = Math.sin(ang) * spd;
       }
@@ -3019,24 +3139,37 @@ export class GameEngine {
         if (this.player.parryActive > 0) {
           b.dashHitDone = true;
           b.state = 'stagger';
-          b.stateTimer = 1.6;
-          this.onParrySuccess(b.x, b.y, 'КОНТРУДАР ПО БОССУ!');
-          this.damageBoss(1);
+          b.stateTimer = 1.25;
+          this.onParrySuccess(b.x, b.y, 'КОНТРУДАР!');
+          if (b.shieldEyes > 0) {
+            b.shieldEyes -= 1;
+            if (this.eyePopups.length > 0) this.eyePopups.shift();
+          } else if (b.shieldQte > 0) {
+            b.shieldQte -= 1;
+            if (this.qtePrompts.length > 0) this.qtePrompts.shift();
+          }
+          this.checkBossPhaseBreak();
         } else {
           b.dashHitDone = true;
-          this.damagePlayer('Абсолют', Math.sign(b.vx) * 320, -300);
+          this.damagePlayer('Абсолют', Math.sign(b.vx) * 340, -310);
         }
       }
-      if (b.stateTimer <= 0 || b.x < 100 || b.x > this.blueprint.width - 100 || b.y < 100 || b.y > this.blueprint.height - 110) {
-        this.shake(7, 0.16);
-        this.spawnShockwave(b.x, b.y, 120, '#EF4444', 4);
+      if (
+        b.stateTimer <= 0 ||
+        b.x < 100 ||
+        b.x > this.blueprint.width - 100 ||
+        b.y < 100 ||
+        b.y > this.blueprint.height - 110
+      ) {
+        this.shake(8, 0.16);
+        this.spawnShockwave(b.x, b.y, 130, '#EF4444', 5);
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 1.1 : 1.65;
+        b.stateTimer = b.phase === 3 ? 0.65 : b.phase === 2 ? 0.85 : 1.05;
       }
     } else {
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 1.0 : 1.5;
+        b.stateTimer = b.phase === 3 ? 0.65 : 0.95;
       }
     }
   }
@@ -3515,10 +3648,15 @@ export class GameEngine {
 
   private drawGift(ctx: CanvasRenderingContext2D, g: GiftEntity): void {
     ctx.save();
+    const isArming = Boolean(g.decoy && (g.armTimer ?? 0) > 0);
     const glitchPulse = g.decoy ? Math.sin(this.worldTime * 27 + g.id * 1.7) : 0;
-    const isGlitching = g.decoy && glitchPulse > 0.72;
+    const isGlitching = g.decoy && !isArming && glitchPulse > 0.72;
     const jitterX = isGlitching ? (Math.sin(this.worldTime * 110 + g.id) * 2.2) : 0;
     ctx.translate(g.x + jitterX, g.y);
+
+    if (isArming) {
+      ctx.globalAlpha = 0.55;
+    }
 
     // Subtle ground beacon glow
     ctx.fillStyle = g.decoy ? 'rgba(250, 204, 21, 0.18)' : 'rgba(251, 191, 36, 0.18)';
@@ -3557,6 +3695,16 @@ export class GameEngine {
       if (isGlitching) {
         ctx.fillStyle = 'rgba(15, 23, 42, 0.5)';
         ctx.fillRect(-15, -sliceY * 0.7, 30, 2);
+      }
+      // Subtle arming ring countdown during first 3s
+      if (isArming && g.armTimer !== undefined) {
+        const pct = Math.max(0, Math.min(1, g.armTimer / 3.0));
+        ctx.globalAlpha = 0.85;
+        ctx.strokeStyle = '#FEF08A';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, 22, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - pct));
+        ctx.stroke();
       }
     }
     ctx.restore();
@@ -3936,10 +4084,24 @@ export class GameEngine {
           hp: this.boss.hp,
           maxHp: this.boss.maxHp,
           phase: this.boss.phase,
-          shielded: this.boss.shieldEyes > 0 || this.boss.shieldQte > 0,
+          shielded:
+            this.giftsCollected < this.giftsTotal ||
+            this.boss.shieldEyes > 0 ||
+            this.boss.shieldQte > 0,
           shieldEyes: this.boss.shieldEyes,
           shieldQte: this.boss.shieldQte,
           staggered: this.boss.state === 'stagger',
+          giftsDone: this.giftsCollected,
+          giftsNeeded: this.giftsTotal,
+          conditionDone: this.boss.shieldEyes === 0 && this.boss.shieldQte === 0,
+          conditionLabel:
+            this.boss.shieldEyes === 0 && this.boss.shieldQte === 0
+              ? 'Условие выполнено!'
+              : this.boss.shieldEyes > 0 && this.boss.shieldQte > 0
+              ? `Око (${this.boss.shieldEyes}) + Надзор (${this.boss.shieldQte})`
+              : this.boss.shieldEyes > 0
+              ? `Закрой Око: ${this.boss.shieldEyes}`
+              : `Нажми Надзор: ${this.boss.shieldQte}`,
         }
       : null;
 

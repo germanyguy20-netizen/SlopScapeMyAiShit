@@ -167,6 +167,10 @@ export interface BossHudState {
   shieldEyes: number;
   shieldQte: number;
   staggered: boolean;
+  giftsDone: number;
+  giftsNeeded: number;
+  conditionLabel: string;
+  conditionDone: boolean;
 }
 
 export interface ClockHudState {

@@ -117,14 +117,14 @@ export function GameHud({
           <div className="flex-1 max-w-md bg-[#120F16]/88 backdrop-blur-sm border border-rose-500/45 rounded-lg px-4 py-2">
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="font-display tracking-wider text-rose-100">
-                {snap.boss.name} · Фаза {snap.boss.phase}
+                {snap.boss.name} · Фаза {snap.boss.phase}/3
               </span>
               <span className="font-mono-num text-rose-300">
-                {snap.boss.shielded
-                  ? 'ЩИТ АКТИВЕН'
-                  : snap.boss.staggered
-                  ? 'ОГЛУШЁН'
-                  : `${snap.boss.hp}/${snap.boss.maxHp}`}
+                {snap.boss.phase === 3
+                  ? 'КОЛЛАПС'
+                  : snap.boss.phase === 2
+                  ? 'ШКВАЛ'
+                  : 'ПЕРЕГРУЗ'}
               </span>
             </div>
             <div className="h-3 w-full bg-slate-800/90 rounded-[2px] overflow-hidden flex gap-0.5 p-0.5">
@@ -142,6 +142,26 @@ export function GameHud({
                   }`}
                 />
               ))}
+            </div>
+            <div className="mt-1.5 flex items-center justify-between gap-3 text-[11px] font-mono-num">
+              <span
+                className={
+                  snap.boss.giftsDone >= snap.boss.giftsNeeded
+                    ? 'text-emerald-400 font-semibold'
+                    : 'text-amber-300'
+                }
+              >
+                Подарки: {snap.boss.giftsDone}/{snap.boss.giftsNeeded}
+              </span>
+              <span
+                className={
+                  snap.boss.conditionDone
+                    ? 'text-emerald-400 font-semibold'
+                    : 'text-rose-300'
+                }
+              >
+                {snap.boss.conditionLabel}
+              </span>
             </div>
           </div>
         )}

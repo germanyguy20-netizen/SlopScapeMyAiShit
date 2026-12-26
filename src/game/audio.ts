@@ -3,8 +3,6 @@
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
-  private beatTimer = 0;
-  private beatIndex = 0;
 
   isMuted(): boolean {
     return this.muted;
@@ -207,23 +205,5 @@ export class SoundEngine {
     notes.forEach((f, idx) => {
       this.tone(f, f * 1.01, 0.42, 'triangle', 0.11, idx * 0.09);
     });
-  }
-
-  tickPulse(dt: number, intensity: number, active: boolean): void {
-    if (!active || this.muted || !this.ctx || this.ctx.state !== 'running') return;
-    const tempo = 0.56 - Math.min(0.24, intensity * 0.24);
-    this.beatTimer -= dt;
-    if (this.beatTimer <= 0) {
-      this.beatTimer = tempo;
-      const step = this.beatIndex % 4;
-      this.beatIndex++;
-      if (step === 0) {
-        this.tone(72 + intensity * 14, 48, 0.09, 'sine', 0.055 + intensity * 0.03);
-      } else if (step === 2 && intensity > 0.3) {
-        this.tone(96, 56, 0.07, 'sine', 0.04);
-      } else if (intensity > 0.65) {
-        this.tone(140, 110, 0.04, 'triangle', 0.02);
-      }
-    }
   }
 }
