@@ -495,7 +495,11 @@ export function GameHud({
 
       {/* Large Legible Gifts Counter in Lower Area (above very bottom edge) */}
       {!snap.boss && (
-        <div className="absolute bottom-8 left-1/2 -translate-x-1/2 flex flex-col items-center">
+        <div
+          className={`absolute bottom-8 left-1/2 -translate-x-1/2 flex flex-col items-center transition-opacity duration-150 ${
+            snap.playerUnderGiftsHud ? 'opacity-20' : 'opacity-100'
+          }`}
+        >
           <div
             className={`px-6 py-2 rounded-xl border backdrop-blur-sm shadow-lg ${
               snap.exitActive

@@ -299,6 +299,7 @@ export class GameEngine {
   private draftAbilities: AbilityId[] = [];
   private draftModifiers: ModifierId[] = [];
   private activeModifiers = new Map<ModifierId, number>();
+  private tempBoostedEnemies: EnemyId[] = [];
   private abilityDraftsUsed = 0;
   private darknessCanvas: HTMLCanvasElement | null = null;
 
@@ -522,6 +523,7 @@ export class GameEngine {
     this.abilityCooldowns.clear();
     this.abilityDraftsUsed = 0;
     this.activeModifiers.clear();
+    this.tempBoostedEnemies = [];
     this.draftModifiers = [];
 
     // Start with 2 random distinct enemies
@@ -577,14 +579,30 @@ export class GameEngine {
         this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
       }
     }
-    let escalatedEnemyName: string | null = null;
+    // Previous level's escalation modifier expires after 1 level
+    this.activeModifiers.clear();
+    if (this.tempBoostedEnemies.length > 0) {
+      for (const boostedId of this.tempBoostedEnemies) {
+        const prevTier = this.enemyTiers.get(boostedId) ?? 1;
+        if (prevTier > 1) {
+          this.enemyTiers.set(boostedId, prevTier - 1);
+        } else {
+          this.enemyTiers.delete(boostedId);
+        }
+      }
+      this.tempBoostedEnemies = [];
+    }
+
+    let eliteSquadApplied = false;
     if (selectedModifier) {
-      this.activeModifiers.set(selectedModifier, (this.activeModifiers.get(selectedModifier) ?? 0) + 1);
+      this.activeModifiers.set(selectedModifier, 1);
       if (selectedModifier === 'double_trouble' && this.enemyTiers.size > 0) {
         const activeIds = Array.from(this.enemyTiers.keys());
-        const targetId = activeIds[Math.floor(Math.random() * activeIds.length)];
-        this.enemyTiers.set(targetId, (this.enemyTiers.get(targetId) ?? 1) + 1);
-        escalatedEnemyName = ENEMIES[targetId].name;
+        for (const targetId of activeIds) {
+          this.enemyTiers.set(targetId, (this.enemyTiers.get(targetId) ?? 1) + 1);
+        }
+        this.tempBoostedEnemies = activeIds;
+        eliteSquadApplied = true;
       }
     }
     // Gentle heal between stages if low
@@ -598,9 +616,15 @@ export class GameEngine {
 
     if (this.level >= MAX_LEVELS) {
       this.sound.bossPhase();
-      this.showBanner('БОСС: АБСОЛЮТ · Собирай ядра и парируй!', 'crimson', 3.4);
-    } else if (escalatedEnemyName) {
-      this.showBanner(`Уровень ${this.level} · Усилен враг: ${escalatedEnemyName}`, 'crimson', 2.6);
+      this.showBanner(
+        selectedModifier
+          ? `БОСС: АБСОЛЮТ · ${MODIFIERS[selectedModifier].name}!`
+          : 'БОСС: АБСОЛЮТ · Собирай ядра и парируй!',
+        'crimson',
+        3.4,
+      );
+    } else if (eliteSquadApplied) {
+      this.showBanner(`Уровень ${this.level} · Элитный отряд: все враги +1!`, 'crimson', 2.6);
     } else if (selectedModifier) {
       this.showBanner(`Уровень ${this.level} · Усложнение: ${MODIFIERS[selectedModifier].name}`, 'amber', 2.6);
     } else {
@@ -802,13 +826,14 @@ export class GameEngine {
       this.giftsTotal = 0;
       this.giftsCollected = 0;
       this.initBoss();
-      this.spawnBossCoreGifts(2);
+      const bossCores = (this.activeModifiers.get('more_gifts') ?? 0) > 0 ? 4 : 2;
+      this.spawnBossCoreGifts(bossCores);
       return;
     }
 
-    // Regular level gifts: 9 on lvl 1 scaling smoothly up to 16 on lvl 9 (+4 per Greed modifier)
+    // Regular level gifts: 9 on lvl 1 scaling smoothly up to 16 on lvl 9 (+7 for Overloaded Gifts modifier)
     const safeAnchors = this.blueprint.giftAnchors.filter((a) => this.isSpotClearOfWalls(a.x, a.y));
-    const extraGifts = (this.activeModifiers.get('more_gifts') ?? 0) * 4;
+    const extraGifts = (this.activeModifiers.get('more_gifts') ?? 0) * 7;
     this.giftsTotal = Math.min(safeAnchors.length, 8 + Math.ceil(lvl * 0.9) + extraGifts);
     this.giftsCollected = 0;
     const anchors = [...safeAnchors];
@@ -1511,7 +1536,7 @@ export class GameEngine {
     this.elapsedSec += dt;
 
     // Timers affected by time slow only apply to enemies/threats!
-    const hasteMult = 1 + (this.activeModifiers.get('haste') ?? 0) * 0.18;
+    const hasteMult = 1 + (this.activeModifiers.get('haste') ?? 0) * 0.45;
     const threatScale = (this.timeSlowTimer > 0 ? 0.38 : 1) * hasteMult;
     const threatDt = dt * threatScale;
 
@@ -1663,14 +1688,20 @@ export class GameEngine {
     } else {
       const slipStacks = this.activeModifiers.get('slippery') ?? 0;
       const targetSpeed = moveInput * this.getMoveSpeed();
-      const accel = p.grounded ? (slipStacks > 0 ? 1550 / Math.pow(1.25, slipStacks - 1) : 2700) : 1850;
+      const accel = p.grounded ? (slipStacks > 0 ? 920 : 2700) : 1850;
       if (targetSpeed !== 0) {
         p.facing = moveInput > 0 ? 1 : -1;
         p.vx += Math.max(-accel * dt, Math.min(accel * dt, targetSpeed - p.vx));
       } else {
-        const friction = p.grounded ? (slipStacks > 0 ? 640 / Math.pow(1.3, slipStacks - 1) : 2500) : 750;
+        const friction = p.grounded ? (slipStacks > 0 ? 220 : 2500) : 750;
         if (Math.abs(p.vx) <= friction * dt) p.vx = 0;
         else p.vx -= Math.sign(p.vx) * friction * dt;
+      }
+
+      // Rhythmic crosswind during Ice & Wind modifier
+      if (slipStacks > 0) {
+        const wind = Math.sin(this.worldTime * 0.85) * 145;
+        p.vx += wind * dt;
       }
 
       // Gravity + fast fall + wall slide
@@ -1924,7 +1955,7 @@ export class GameEngine {
 
         this.gifts.splice(i, 1);
         this.bumpCombo();
-        const scoreMult = 1 + (this.activeModifiers.get('fragile') ?? 0) * 0.3;
+        const scoreMult = 1 + (this.activeModifiers.get('fragile') ?? 0) * 0.45;
         const pts = Math.round((100 + this.combo * 20) * scoreMult);
         this.score += pts;
         this.sound.gift(this.combo);
@@ -1980,7 +2011,7 @@ export class GameEngine {
     const py = this.player.y + this.player.h / 2;
     if (Math.hypot(px - this.exitPos.x, py - this.exitPos.y) < 42) {
       this.sound.levelClear();
-      const scoreMult = 1 + (this.activeModifiers.get('fragile') ?? 0) * 0.3;
+      const scoreMult = 1 + (this.activeModifiers.get('fragile') ?? 0) * 0.45;
       this.score += Math.round((250 + this.level * 50) * scoreMult);
       if (this.level > this.save.bestLevel) {
         this.save.bestLevel = this.level;
@@ -1994,23 +2025,20 @@ export class GameEngine {
   }
 
   private prepareDraft(): void {
-    // Every 3rd cleared level (3, 6, 9) replaces double-enemy draft with an Escalation Modifier!
-    const isModifierRound = this.level % 3 === 0;
+    // Always offer 1 enemy choice
+    this.draftEnemyPicks = 1;
+    const unpicked = ENEMY_IDS.filter((id) => !this.enemyTiers.has(id));
+    const pool = unpicked.length >= 4 ? [...unpicked] : [...ENEMY_IDS];
+    this.shuffle(pool);
+    this.draftEnemies = pool.slice(0, Math.min(4, pool.length));
 
-    if (isModifierRound) {
-      this.draftEnemyPicks = 0;
-      this.draftEnemies = [];
+    // Every 3rd cleared level (3, 6, 9) ALSO offers a tougher 1-level Escalation Modifier!
+    if (this.level % 3 === 0) {
       const modPool = [...MODIFIER_IDS];
       this.shuffle(modPool);
       this.draftModifiers = modPool.slice(0, 3);
     } else {
-      this.draftEnemyPicks = 1;
       this.draftModifiers = [];
-      // Pick 4 enemy choices (favor unpicked enemies, include repeats if roster gets full!)
-      const unpicked = ENEMY_IDS.filter((id) => !this.enemyTiers.has(id));
-      const pool = unpicked.length >= 4 ? [...unpicked] : [...ENEMY_IDS];
-      this.shuffle(pool);
-      this.draftEnemies = pool.slice(0, Math.min(4, pool.length));
     }
 
     // Grant ability/buff choices only 3 times per run (entering levels 3, 6, 9)
@@ -2033,7 +2061,7 @@ export class GameEngine {
 
   private updateEnemyDirectors(dt: number): void {
     const fragileStacks = this.activeModifiers.get('fragile') ?? 0;
-    const modPace = Math.pow(0.82, fragileStacks);
+    const modPace = fragileStacks > 0 ? 0.58 : 1;
     for (const [id, tier] of this.enemyTiers.entries()) {
       if (id === 'dasher' || id === 'ghost') continue;
       let t = (this.enemyTimers.get(id) ?? 2) - dt;
@@ -2728,7 +2756,7 @@ export class GameEngine {
       }
     }
 
-    // Stop Check (Freeze!) — leaves immediately once the player stops!
+    // Stop Check (Freeze!) — defended as soon as the player is not touching movement controls!
     if (this.stopCheck) {
       this.stopCheck.timeLeft -= dt;
       if (this.stopCheck.timeLeft <= 0.34) {
@@ -2736,18 +2764,28 @@ export class GameEngine {
       }
 
       const elapsedCue = this.stopCheck.maxTime - this.stopCheck.timeLeft;
-      const isStill =
-        Math.abs(this.player.vx) <= 22 &&
-        (this.player.grounded || Math.abs(this.player.vy) <= 65);
+      const pressingMoveKey =
+        this.keys.has('KeyA') ||
+        this.keys.has('KeyD') ||
+        this.keys.has('KeyW') ||
+        this.keys.has('KeyS') ||
+        this.keys.has('ArrowLeft') ||
+        this.keys.has('ArrowRight') ||
+        this.keys.has('ArrowUp') ||
+        this.keys.has('ArrowDown') ||
+        this.keys.has('Space');
+      const pressingMoveGp =
+        Math.abs(this.gpMoveX) > 0.05 || this.gpDown || this.gpJumpHeld;
+      const isHandsOff = !pressingMoveKey && !pressingMoveGp && this.player.dashActive <= 0;
 
       if (elapsedCue >= 0.22) {
         if (this.player.parryActive > 0) {
           this.onParrySuccess(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, 'СТОП ОТРАЖЁН!');
           this.stopCheck = null;
           this.stopStillTimer = 0;
-        } else if (isStill) {
+        } else if (isHandsOff) {
           this.stopStillTimer += dt;
-          if (this.stopStillTimer >= 0.12) {
+          if (this.stopStillTimer >= 0.05) {
             this.score += 65;
             this.spawnFloatingText(this.player.x + this.player.w / 2, this.player.y - 26, 'ЗАМЕР! +65', '#10B981', 17);
             this.sound.qteHit();
@@ -3438,7 +3476,7 @@ export class GameEngine {
 
     dctx.globalCompositeOperation = 'source-over';
     dctx.clearRect(0, 0, w, h);
-    dctx.fillStyle = `rgba(5, 7, 12, ${Math.min(0.92, 0.78 + (stacks - 1) * 0.08)})`;
+    dctx.fillStyle = `rgba(4, 6, 10, ${Math.min(0.97, 0.94 + (stacks - 1) * 0.02)})`;
     dctx.fillRect(0, 0, w, h);
 
     dctx.globalCompositeOperation = 'destination-out';
@@ -3446,9 +3484,9 @@ export class GameEngine {
       const sx = wx - this.camX;
       const sy = wy - this.camY;
       if (sx < -radius || sx > w + radius || sy < -radius || sy > h + radius) return;
-      const grad = dctx.createRadialGradient(sx, sy, radius * 0.22, sx, sy, radius);
+      const grad = dctx.createRadialGradient(sx, sy, radius * 0.16, sx, sy, radius);
       grad.addColorStop(0, 'rgba(0,0,0,1)');
-      grad.addColorStop(0.65, 'rgba(0,0,0,0.72)');
+      grad.addColorStop(0.6, 'rgba(0,0,0,0.68)');
       grad.addColorStop(1, 'rgba(0,0,0,0)');
       dctx.fillStyle = grad;
       dctx.beginPath();
@@ -3456,20 +3494,20 @@ export class GameEngine {
       dctx.fill();
     };
 
-    const playerRadius = Math.max(175, 255 - (stacks - 1) * 35);
+    const playerRadius = Math.max(115, 138 - (stacks - 1) * 18);
     punch(this.player.x + this.player.w / 2, this.player.y + this.player.h / 2, playerRadius);
 
     for (const g of this.gifts) {
-      punch(g.x, g.y, 92);
+      punch(g.x, g.y, 56);
     }
     if (this.exitPos) {
-      punch(this.exitPos.x, this.exitPos.y, 155);
+      punch(this.exitPos.x, this.exitPos.y, 108);
     }
     for (const gear of this.gears) {
-      punch(gear.x, gear.y, 82);
+      punch(gear.x, gear.y, 56);
     }
     if (this.boss) {
-      punch(this.boss.x, this.boss.y, 195);
+      punch(this.boss.x, this.boss.y, 140);
     }
 
     ctx.drawImage(this.darknessCanvas, 0, 0, this.viewW, this.viewH);
@@ -3958,6 +3996,20 @@ export class GameEngine {
       muted: this.sound.isMuted(),
       controlInverted: this.controlInvertTimer > 0,
       gamepadConnected: this.gamepadConnected,
+      playerUnderGiftsHud: (() => {
+        if (this.phase !== 'PLAYING' || this.boss) return false;
+        const pCenterX = this.player.x + this.player.w / 2 - this.camX;
+        const pTopY = this.player.y - this.camY;
+        const pBottomY = this.player.y + this.player.h - this.camY;
+        const panelHalfW = 195;
+        const panelTopY = this.viewH - 122;
+        const panelBottomY = this.viewH - 10;
+        return (
+          Math.abs(pCenterX - this.viewW / 2) < panelHalfW &&
+          pBottomY > panelTopY &&
+          pTopY < panelBottomY
+        );
+      })(),
     });
   }
 }

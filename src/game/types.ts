@@ -231,6 +231,7 @@ export interface HudSnapshot {
   muted: boolean;
   controlInverted: boolean;
   gamepadConnected: boolean;
+  playerUnderGiftsHud: boolean;
 }
 
 export interface SaveRecord {

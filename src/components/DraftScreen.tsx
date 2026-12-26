@@ -33,10 +33,12 @@ export function DraftScreen({
   onConfirm,
 }: DraftScreenProps) {
   const requiredEnemyPicks = Math.min(draftEnemyPicks, draftEnemies.length);
-  const isModifierRound = draftModifiers.length > 0 && requiredEnemyPicks === 0;
+  const hasEnemyStep = requiredEnemyPicks > 0 && draftEnemies.length > 0;
+  const hasModifierStep = draftModifiers.length > 0;
+  const hasAbilityStep = draftAbilities.length > 0;
 
   const [selectedEnemies, setSelectedEnemies] = useState<EnemyId[]>(
-    !isModifierRound && requiredEnemyPicks === 1 && draftEnemies[0] ? [draftEnemies[0]] : [],
+    hasEnemyStep && requiredEnemyPicks === 1 && draftEnemies[0] ? [draftEnemies[0]] : [],
   );
   const [selectedModifier, setSelectedModifier] = useState<ModifierId | null>(
     draftModifiers[0] ?? null,
@@ -44,7 +46,9 @@ export function DraftScreen({
   const [selectedAbility, setSelectedAbility] = useState<AbilityId | null>(
     draftAbilities[0] ?? null,
   );
-  const [activeRow, setActiveRow] = useState<0 | 1>(0);
+  const [activeRow, setActiveRow] = useState<'enemy' | 'modifier' | 'ability'>(
+    hasEnemyStep ? 'enemy' : hasModifierStep ? 'modifier' : 'ability',
+  );
 
   const toggleEnemy = (id: EnemyId) => {
     if (requiredEnemyPicks === 1) {
@@ -61,21 +65,27 @@ export function DraftScreen({
   };
 
   const canConfirm =
-    (requiredEnemyPicks === 0 || selectedEnemies.length === requiredEnemyPicks) &&
-    (draftModifiers.length === 0 || selectedModifier !== null) &&
-    (draftAbilities.length === 0 || selectedAbility !== null);
+    (!hasEnemyStep || selectedEnemies.length === requiredEnemyPicks) &&
+    (!hasModifierStep || selectedModifier !== null) &&
+    (!hasAbilityStep || selectedAbility !== null);
 
   useEffect(() => {
+    const rows: Array<'enemy' | 'modifier' | 'ability'> = [];
+    if (hasEnemyStep) rows.push('enemy');
+    if (hasModifierStep) rows.push('modifier');
+    if (hasAbilityStep) rows.push('ability');
+
     const onGpNav = (ev: Event) => {
       const action = (ev as CustomEvent<{ action: 'left' | 'right' | 'up' | 'down' | 'confirm' }>).detail?.action;
       if (!action) return;
 
-      if (action === 'up') {
-        setActiveRow(0);
-        return;
-      }
-      if (action === 'down') {
-        if (draftAbilities.length > 0) setActiveRow(1);
+      if (action === 'up' || action === 'down') {
+        const idx = Math.max(0, rows.indexOf(activeRow));
+        const nextIdx =
+          action === 'down'
+            ? Math.min(rows.length - 1, idx + 1)
+            : Math.max(0, idx - 1);
+        setActiveRow(rows[nextIdx]);
         return;
       }
       if (action === 'confirm') {
@@ -86,15 +96,15 @@ export function DraftScreen({
       }
 
       const delta = action === 'right' ? 1 : -1;
-      if (activeRow === 1 && draftAbilities.length > 0) {
+      if (activeRow === 'ability' && hasAbilityStep) {
         const curIdx = selectedAbility ? draftAbilities.indexOf(selectedAbility) : 0;
         const nextIdx = (curIdx + delta + draftAbilities.length) % draftAbilities.length;
         setSelectedAbility(draftAbilities[nextIdx]);
-      } else if (isModifierRound && draftModifiers.length > 0) {
+      } else if (activeRow === 'modifier' && hasModifierStep) {
         const curIdx = selectedModifier ? draftModifiers.indexOf(selectedModifier) : 0;
         const nextIdx = (curIdx + delta + draftModifiers.length) % draftModifiers.length;
         setSelectedModifier(draftModifiers[nextIdx]);
-      } else if (!isModifierRound && draftEnemies.length > 0) {
+      } else if (hasEnemyStep) {
         const curId = selectedEnemies[0];
         const curIdx = curId ? draftEnemies.indexOf(curId) : 0;
         const nextIdx = (curIdx + delta + draftEnemies.length) % draftEnemies.length;
@@ -110,31 +120,38 @@ export function DraftScreen({
     draftAbilities,
     draftEnemies,
     draftModifiers,
-    isModifierRound,
+    hasAbilityStep,
+    hasEnemyStep,
+    hasModifierStep,
     onConfirm,
     selectedAbility,
     selectedEnemies,
     selectedModifier,
   ]);
 
-  const headerTitle = isModifierRound
-    ? draftAbilities.length > 0
-      ? 'Выбери усложнение и навык'
-      : 'Выбери усложнение'
-    : draftAbilities.length > 0
-    ? 'Добавь врага и выбери навык'
-    : 'Выбери нового врага';
+  const totalSteps = (hasEnemyStep ? 1 : 0) + (hasModifierStep ? 1 : 0) + (hasAbilityStep ? 1 : 0);
+  const modifierStepNum = hasEnemyStep ? 2 : 1;
+  const abilityStepNum = (hasEnemyStep ? 1 : 0) + (hasModifierStep ? 1 : 0) + 1;
+
+  const headerTitle =
+    hasEnemyStep && hasModifierStep
+      ? 'Добавь врага и выбери усложнение'
+      : hasEnemyStep && hasAbilityStep
+      ? 'Добавь врага и выбери навык'
+      : hasModifierStep
+      ? 'Выбери усложнение'
+      : 'Выбери нового врага';
 
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center p-4 md:p-8 bg-[#0C0E13]/88 backdrop-blur-md overflow-y-auto">
-      <div className="w-full max-w-4xl my-auto flex flex-col gap-6">
+      <div className="w-full max-w-4xl my-auto flex flex-col gap-5">
         {/* Header */}
         <div className="text-center space-y-1.5">
           <p className="text-xs font-mono-num text-emerald-400">
             Уровень {clearedLevel} пройден
-            {isModifierRound ? ' · Усложнение' : ''} · Далее:{' '}
+            {hasModifierStep ? ' · Усложнение' : ''} · Далее:{' '}
             {nextLevel >= 10 ? 'Финальный босс (Уровень 10)' : `Уровень ${nextLevel}`}
-            {draftAbilities.length > 0
+            {hasAbilityStep
               ? ` · Навык ${abilityDraftsUsed}/3`
               : nextLevel < 3
               ? ' · Навык на ур. 3'
@@ -149,66 +166,12 @@ export function DraftScreen({
           </h2>
         </div>
 
-        {/* Step 1: Escalation Modifier Round OR Enemy Pick */}
-        {isModifierRound ? (
-          <div className="space-y-3">
+        {/* Enemy Step */}
+        {hasEnemyStep && (
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between text-sm">
               <span className="font-semibold text-slate-100">
-                {draftAbilities.length > 0 ? '1. ' : ''}Выбери 1 усложнение до конца забега
-              </span>
-              <span className={`font-mono-num text-xs ${selectedModifier ? 'text-amber-300' : 'text-slate-400'}`}>
-                {selectedModifier ? MODIFIERS[selectedModifier].name : 'Не выбрано'}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {draftModifiers.map((id) => {
-                const def = MODIFIERS[id];
-                const picked = selectedModifier === id;
-                return (
-                  <button
-                    key={id}
-                    onClick={() => {
-                      setActiveRow(0);
-                      setSelectedModifier(id);
-                    }}
-                    className={`flex flex-col text-left gap-2.5 p-5 rounded-xl border transition-all cursor-pointer ${
-                      picked
-                        ? 'bg-slate-800/95 shadow-lg'
-                        : 'bg-slate-900/75 border-slate-700/70 hover:border-slate-500 hover:bg-slate-800/65'
-                    }`}
-                    style={picked ? { borderColor: def.color } : undefined}
-                  >
-                    <div className="flex items-center justify-between w-full">
-                      <span
-                        className="text-[11px] font-mono-num font-bold uppercase tracking-wider"
-                        style={{ color: def.color }}
-                      >
-                        Усложнение
-                      </span>
-                      <span className="text-[11px] font-mono-num text-slate-400">
-                        {picked ? 'Выбрано' : 'Стекируется'}
-                      </span>
-                    </div>
-
-                    <div>
-                      <div className="font-display text-xl text-white leading-tight">{def.name}</div>
-                      <p className="text-xs text-slate-300 mt-1.5 leading-snug">{def.description}</p>
-                    </div>
-
-                    <div className="mt-auto pt-2.5 border-t border-slate-800 text-xs font-mono-num" style={{ color: def.color }}>
-                      {def.effectHint}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between text-sm">
-              <span className="font-semibold text-slate-100">
-                {draftAbilities.length > 0 ? '1. ' : ''}Выбери 1 нового врага
+                {totalSteps > 1 ? '1. ' : ''}Выбери 1 нового врага
               </span>
               <span className={`font-mono-num text-xs ${selectedEnemies.length === requiredEnemyPicks ? 'text-emerald-400' : 'text-amber-300'}`}>
                 {selectedEnemies.length === 1
@@ -226,7 +189,7 @@ export function DraftScreen({
                   <button
                     key={id}
                     onClick={() => {
-                      setActiveRow(0);
+                      setActiveRow('enemy');
                       toggleEnemy(id);
                     }}
                     className={`flex flex-col text-left gap-2.5 p-4 rounded-xl border transition-all cursor-pointer ${
@@ -262,12 +225,69 @@ export function DraftScreen({
           </div>
         )}
 
-        {/* Step 2: Pick 1 Ability / Upgrade */}
-        {draftAbilities.length > 0 && (
-          <div className="space-y-3">
+        {/* Escalation Modifier Step (levels 3, 6, 9 cleared — lasts 1 level) */}
+        {hasModifierStep && (
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between text-sm">
               <span className="font-semibold text-slate-100">
-                2. Выбери способность или улучшение
+                {totalSteps > 1 ? `${modifierStepNum}. ` : ''}Выбери усложнение на следующий уровень
+              </span>
+              <span className={`font-mono-num text-xs ${selectedModifier ? 'text-amber-300' : 'text-slate-400'}`}>
+                {selectedModifier ? MODIFIERS[selectedModifier].name : 'Не выбрано'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {draftModifiers.map((id) => {
+                const def = MODIFIERS[id];
+                const picked = selectedModifier === id;
+                return (
+                  <button
+                    key={id}
+                    onClick={() => {
+                      setActiveRow('modifier');
+                      setSelectedModifier(id);
+                    }}
+                    className={`flex flex-col text-left gap-2 p-4 rounded-xl border transition-all cursor-pointer ${
+                      picked
+                        ? 'bg-slate-800/95 shadow-lg'
+                        : 'bg-slate-900/75 border-slate-700/70 hover:border-slate-500 hover:bg-slate-800/65'
+                    }`}
+                    style={picked ? { borderColor: def.color } : undefined}
+                  >
+                    <div className="flex items-center justify-between w-full">
+                      <span
+                        className="text-[11px] font-mono-num font-bold uppercase tracking-wider"
+                        style={{ color: def.color }}
+                      >
+                        Усложнение
+                      </span>
+                      <span className="text-[11px] font-mono-num text-slate-400">
+                        {picked ? 'Выбрано' : 'На 1 уровень'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <div className="font-display text-lg text-white leading-tight">{def.name}</div>
+                      <p className="text-xs text-slate-300 mt-1 leading-snug">{def.description}</p>
+                    </div>
+
+                    <div className="mt-auto pt-2 border-t border-slate-800 text-xs font-mono-num" style={{ color: def.color }}>
+                      {def.effectHint}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Ability Step */}
+        {hasAbilityStep && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-semibold text-slate-100">
+                {totalSteps > 1 ? `${abilityStepNum}. ` : ''}Выбери способность или улучшение
               </span>
               <span className="font-mono-num text-xs text-slate-400">
                 {selectedAbility ? ABILITIES[selectedAbility].name : 'Не выбрано'}
@@ -283,7 +303,7 @@ export function DraftScreen({
                   <button
                     key={id}
                     onClick={() => {
-                      setActiveRow(1);
+                      setActiveRow('ability');
                       setSelectedAbility(id);
                     }}
                     className={`flex flex-col text-left gap-2 p-4 rounded-xl border transition-all cursor-pointer ${

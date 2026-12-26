@@ -212,48 +212,48 @@ export const STARTER_ABILITIES: AbilityId[] = ['parry', 'dash', 'flash'];
 export const MODIFIERS: Record<ModifierId, ModifierDefinition> = {
   haste: {
     id: 'haste',
-    name: 'Ускорение',
-    description: 'Все враги, рывки, лучи и механизмы двигаются быстрее на +18%.',
-    effectHint: 'Скорость врагов +18%',
+    name: 'Безумие',
+    description: 'Все враги, рывки, лучи и механизмы ускоряются на +45% на 1 уровень.',
+    effectHint: 'Скорость врагов +45%',
     color: '#F97316',
   },
   fragile: {
     id: 'fragile',
-    name: 'Форсаж',
-    description: 'Враги атакуют чаще, но все очки умножаются на +30%.',
-    effectHint: 'Чаще атаки · +30% очков',
+    name: 'Ливень атак',
+    description: 'Враги атакуют почти вдвое чаще, но очки увеличиваются на +45%.',
+    effectHint: 'Откат ×0.58 · +45% очков',
     color: '#EF4444',
   },
   darkness: {
     id: 'darkness',
-    name: 'Затемнение',
-    description: 'Арена погружается в темноту. Свет остаётся вокруг тебя, подарков и выхода.',
-    effectHint: 'Ограниченный обзор',
+    name: 'Полный мрак',
+    description: 'Почти кромешная тьма — виден только узкий круг света вокруг тебя.',
+    effectHint: 'Крайне малый обзор',
     color: '#94A3B8',
   },
   slippery: {
     id: 'slippery',
-    name: 'Гололёд',
-    description: 'Скользкие платформы и сильная инерция — труднее резко тормозить.',
-    effectHint: 'Низкое трение пола',
+    name: 'Лёд и ветер',
+    description: 'Сильное скольжение по полу и порывистый боковой ветер сносят тебя.',
+    effectHint: 'Лёд + боковой ветер',
     color: '#38BDF8',
   },
   more_gifts: {
     id: 'more_gifts',
-    name: 'Жадность',
-    description: 'На каждом обычном уровне появляется на 4 подарка больше.',
-    effectHint: '+4 подарка за уровень',
+    name: 'Перегруз подарков',
+    description: 'На этом уровне на 7 подарков больше (на боссе больше ядер).',
+    effectHint: '+7 подарков · 1 уровень',
     color: '#FBBF24',
   },
   double_trouble: {
     id: 'double_trouble',
-    name: 'Резонанс',
-    description: 'Мгновенно усиливает случайного активного врага на +1 уровень.',
-    effectHint: '+1 уровень врагу',
+    name: 'Элитный отряд',
+    description: 'На этот уровень ВСЕ активные враги временно получают +1 уровень.',
+    effectHint: '+1 всем врагам · 1 ур.',
     color: '#A855F7',
   },
 };
 
 export const MODIFIER_IDS: ModifierId[] = Object.keys(MODIFIERS) as ModifierId[];
 
-export const QTE_KEYS = ['E', 'R', 'T', 'G', 'Q', 'Z', 'X', 'H', 'J', 'K', 'L', 'Y', 'U'];
+export const QTE_KEYS = ['Q', 'E', 'R', 'T', 'G', 'Z', 'X'];
