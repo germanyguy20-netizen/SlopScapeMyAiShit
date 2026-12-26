@@ -1,0 +1,6 @@
+{
+  "name": "ПЕРЕГРУЗ",
+  "description": "Динамичный платформер на внимание: собирай подарки, парируй атаки 10 разных врагов и сразись с боссом на 10 уровне.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
