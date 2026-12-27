@@ -118,6 +118,11 @@ export function GameHud({
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="font-display tracking-wider text-rose-100">
                 {snap.boss.name} · Фаза {snap.boss.phase}/3
+                {snap.isTrainingBoss && (
+                  <span className="ml-2 text-[10px] font-mono-num text-amber-300 align-middle">
+                    ТРЕНИРОВКА
+                  </span>
+                )}
               </span>
               <span className="font-mono-num text-rose-300">
                 {snap.boss.phase === 3
@@ -488,6 +493,8 @@ export function GameHud({
           className={`absolute top-[74px] left-4 md:left-6 flex items-center gap-2.5 px-3.5 py-2 rounded-lg border backdrop-blur-sm ${
             snap.clock.unleashed
               ? 'bg-red-950/90 border-red-400/80 text-red-100'
+              : snap.clock.timeLeft <= 3
+              ? 'bg-red-950/88 border-red-400/85 text-red-100 animate-pulse'
               : snap.clock.timeLeft <= 5
               ? 'bg-amber-950/90 border-amber-400/80 text-amber-100'
               : 'bg-[#121114]/84 border-amber-600/50 text-amber-200'
@@ -496,7 +503,7 @@ export function GameHud({
           <EnemyGlyph
             id="clock"
             className="w-5 h-5"
-            color={snap.clock.unleashed ? '#F87171' : '#F59E0B'}
+            color={snap.clock.unleashed || snap.clock.timeLeft <= 3 ? '#F87171' : '#F59E0B'}
           />
           <div className="flex flex-col leading-none">
             <span className="font-mono-num text-sm font-bold">
@@ -504,7 +511,7 @@ export function GameHud({
                 ? snap.clock.stunned
                   ? 'ОГЛУШЕНА'
                   : 'ВЫРВАЛАСЬ!'
-                : `${Math.max(0, snap.clock.timeLeft).toFixed(1)}с`}
+                : `${Math.max(0, snap.clock.timeLeft).toFixed(1)} / 30с`}
             </span>
             <span className="text-[10px] text-amber-200/75 mt-0.5">
               {snap.clock.unleashed ? 'Возьми шестерёнку!' : 'Собирай шестерёнки'}

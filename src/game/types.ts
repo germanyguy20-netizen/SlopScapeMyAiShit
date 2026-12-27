@@ -237,6 +237,7 @@ export interface HudSnapshot {
   gamepadConnected: boolean;
   playerUnderGiftsHud: boolean;
   lastLevelPerfect: boolean;
+  isTrainingBoss: boolean;
 }
 
 export interface SaveRecord {

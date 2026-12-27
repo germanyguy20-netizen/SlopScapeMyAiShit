@@ -422,6 +422,39 @@ export class SoundEngine {
     this.tone(1046.5, 1174.66, 0.28, 'sine', 0.08, 0.14);
   }
 
+  leverFlip(): void {
+    this.noiseBurst(0.08, 0.11, 1400);
+    this.tone(190, 95, 0.09, 'square', 0.09);
+    this.tone(420, 660, 0.18, 'triangle', 0.1, 0.05);
+  }
+
+  plateLock(): void {
+    this.tone(330, 523.25, 0.22, 'triangle', 0.12);
+    this.tone(659.25, 987.77, 0.3, 'sine', 0.11, 0.06);
+    this.noiseBurst(0.14, 0.08, 2100);
+  }
+
+  clockChime(secsLeft: number): void {
+    const pitchBoost = secsLeft <= 1 ? 1.18 : secsLeft === 2 ? 1.08 : 1.0;
+    this.tone(196 * pitchBoost, 188 * pitchBoost, 0.72, 'triangle', 0.19);
+    this.tone(392 * pitchBoost, 378 * pitchBoost, 0.56, 'sine', 0.13);
+    this.tone(587 * pitchBoost, 560 * pitchBoost, 0.38, 'sine', 0.07);
+    this.noiseBurst(0.06, 0.07, 1500);
+  }
+
+  bossSlam(): void {
+    this.noiseBurst(0.32, 0.19, 680);
+    this.tone(135, 38, 0.42, 'sawtooth', 0.18);
+    this.tone(90, 32, 0.48, 'sine', 0.2);
+  }
+
+  bossShieldBreak(): void {
+    this.noiseBurst(0.28, 0.15, 3200);
+    this.tone(880, 1760, 0.18, 'triangle', 0.13);
+    this.tone(659, 1318, 0.28, 'sine', 0.11, 0.04);
+    this.tone(160, 48, 0.44, 'sawtooth', 0.16);
+  }
+
   portalSpawn(): void {
     this.tone(392, 587, 0.25, 'triangle', 0.11);
     this.tone(587, 784, 0.35, 'sine', 0.1, 0.08);

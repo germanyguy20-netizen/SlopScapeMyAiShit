@@ -105,10 +105,12 @@ export default function App() {
                 Продолжить
               </button>
               <button
-                onClick={handleStart}
+                onClick={() =>
+                  snap.isTrainingBoss ? engineRef.current?.startBossTraining() : handleStart()
+                }
                 className="w-full py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium transition-colors cursor-pointer"
               >
-                Начать заново
+                {snap.isTrainingBoss ? 'Повторить босса' : 'Начать заново'}
               </button>
               <button
                 onClick={() => engineRef.current?.returnToTitle()}
@@ -146,7 +148,11 @@ export default function App() {
           <div className="w-full max-w-md bg-slate-900/95 border border-rose-500/40 rounded-xl p-8 text-center space-y-6">
             <div className="space-y-1.5">
               <p className="text-xs font-mono-num text-rose-400">
-                {snap.lastDamageBy ? `Причина: ${snap.lastDamageBy}` : 'Здоровье закончилось'}
+                {snap.isTrainingBoss
+                  ? `Тренировка босса · ${snap.lastDamageBy ? `Причина: ${snap.lastDamageBy}` : 'Здоровье закончилось'}`
+                  : snap.lastDamageBy
+                  ? `Причина: ${snap.lastDamageBy}`
+                  : 'Здоровье закончилось'}
               </p>
               <h2 className="font-display text-4xl text-white">ПЕРЕГРУЖЕН</h2>
             </div>
@@ -168,10 +174,12 @@ export default function App() {
 
             <div className="flex flex-col gap-2.5">
               <button
-                onClick={handleStart}
+                onClick={() =>
+                  snap.isTrainingBoss ? engineRef.current?.startBossTraining() : handleStart()
+                }
                 className="w-full py-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-display text-base tracking-wide transition-colors cursor-pointer"
               >
-                Играть снова
+                {snap.isTrainingBoss ? 'Повторить босса' : 'Играть снова'}
               </button>
               <button
                 onClick={() => engineRef.current?.returnToTitle()}
@@ -195,7 +203,9 @@ export default function App() {
                 </div>
               )}
               <p className="text-xs font-mono-num text-emerald-400">
-                Абсолют повержен · Все 10 уровней пройдены
+                {snap.isTrainingBoss
+                  ? 'Тренировка босса пройдена · Абсолют повержен'
+                  : 'Абсолют повержен · Все 10 уровней пройдены'}
               </p>
               <h2 className="font-display text-4xl text-white">ПОБЕДА</h2>
             </div>
@@ -217,10 +227,12 @@ export default function App() {
 
             <div className="flex flex-col gap-2.5">
               <button
-                onClick={handleStart}
+                onClick={() =>
+                  snap.isTrainingBoss ? engineRef.current?.startBossTraining() : handleStart()
+                }
                 className="w-full py-3 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-display text-base tracking-wide transition-colors cursor-pointer"
               >
-                Играть снова
+                {snap.isTrainingBoss ? 'Повторить босса' : 'Играть снова'}
               </button>
               <button
                 onClick={() => engineRef.current?.returnToTitle()}

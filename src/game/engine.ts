@@ -22,6 +22,19 @@ import {
 
 const SAVE_KEY = 'peregruz_save_v1';
 const MAX_LEVELS = 10;
+const CLOCK_MAX_WINDUP = 30;
+const KONAMI_SEQUENCE = [
+  'ArrowUp',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowLeft',
+  'ArrowRight',
+  'KeyB',
+  'KeyA',
+] as const;
 
 interface Particle {
   x: number;
@@ -75,6 +88,27 @@ interface HeartEntity {
   y: number;
   baseY: number;
   phase: number;
+}
+
+interface BossLeverEntity {
+  id: number;
+  x: number;
+  y: number; // platform top surface Y
+  pulled: boolean;
+  anim: number; // 0 = locked left, 1 = pulled right
+  label: string;
+}
+
+interface BossPlateEntity {
+  id: number;
+  x: number;
+  y: number; // platform top surface Y
+  w: number;
+  progress: number; // 0..1
+  completed: boolean;
+  requiresLevers: boolean;
+  unlocked: boolean;
+  label: string;
 }
 
 interface DasherEntity {
@@ -150,6 +184,8 @@ interface ClockEntity {
   stunTimer: number;
   gearSpawnTimer: number;
   handAngle: number;
+  lastBellSecond: number;
+  bellPulse: number;
 }
 
 interface TrailSample {
@@ -190,6 +226,16 @@ interface Afterimage {
   maxLife: number;
 }
 
+interface BossWave {
+  x: number;
+  y: number; // floor Y
+  vx: number;
+  w: number;
+  h: number;
+  life: number;
+  parried: boolean;
+}
+
 interface BossEntity {
   x: number;
   y: number;
@@ -199,19 +245,43 @@ interface BossEntity {
   hp: number;
   maxHp: number;
   phase: 1 | 2 | 3;
-  state: 'hover' | 'aim_dash' | 'dash' | 'laser_volley' | 'orb_volley' | 'stagger' | 'dying';
+  state:
+    | 'hover'
+    | 'aim_dash'
+    | 'dash'
+    | 'aim_slam'
+    | 'slam'
+    | 'charge_sweep'
+    | 'sweep'
+    | 'spiral'
+    | 'cataclysm'
+    | 'collapse_vortex'
+    | 'guillotine'
+    | 'exposed'
+    | 'stagger'
+    | 'dying';
   stateTimer: number;
   attackTimer: number;
   attentionTimer: number;
   giftTimer: number;
+  hazardTimer: number;
+  spiralShotTimer: number;
   targetX: number;
   targetY: number;
   dashHitDone: boolean;
+  dashComboLeft: number;
+  sweepAngle: number;
+  sweepSpeed: number;
+  sweepBeams: number;
+  sweepParryCooldown: number;
+  parriedSweepBeams: number[];
+  phaseAttackStep: number;
   rot: number;
   flashTimer: number;
   shieldEyes: number;
   shieldQte: number;
   pulsePhase: number;
+  lastAttack: string;
 }
 
 export class GameEngine {
@@ -301,6 +371,7 @@ export class GameEngine {
   private flashOverlay = 0;
   private damageOverlay = 0;
   private parryOverlay = 0;
+  private parryImpactPoint: Vec2 | null = null;
 
   // Draft
   private draftEnemies: EnemyId[] = [];
@@ -351,6 +422,11 @@ export class GameEngine {
   // Spawn timers for enemies
   private enemyTimers = new Map<EnemyId, number>();
   private boss: BossEntity | null = null;
+  private bossLevers: BossLeverEntity[] = [];
+  private bossPlates: BossPlateEntity[] = [];
+  private bossWaves: BossWave[] = [];
+  private isTrainingBoss = false;
+  private konamiIndex = 0;
 
   // Banner
   private bannerText: string | null = null;
@@ -530,6 +606,8 @@ export class GameEngine {
     this.controlInvertTimer = 0;
     this.tookDamageThisLevel = false;
     this.lastLevelPerfect = false;
+    this.isTrainingBoss = false;
+    this.konamiIndex = 0;
 
     this.player.maxHp = 4;
     this.player.hp = 4;
@@ -574,10 +652,53 @@ export class GameEngine {
 
   returnToTitle(): void {
     this.phase = 'TITLE';
+    this.isTrainingBoss = false;
+    this.konamiIndex = 0;
     this.keys.clear();
     this.sound.stopMusic();
     this.clearTransients();
     this.setupTitleBackdrop();
+    this.emitSnapshot();
+  }
+
+  startBossTraining(): void {
+    this.sound.unlock();
+    this.sound.preloadMusic();
+    this.isTrainingBoss = true;
+    this.konamiIndex = 0;
+    this.level = MAX_LEVELS;
+    this.score = 0;
+    this.parryCount = 0;
+    this.combo = 0;
+    this.comboTimer = 0;
+    this.elapsedSec = 0;
+    this.deaths = 0;
+    this.lastDamageBy = null;
+    this.timeSlowTimer = 0;
+    this.controlInvertTimer = 0;
+    this.tookDamageThisLevel = false;
+    this.lastLevelPerfect = false;
+
+    this.player.maxHp = 4;
+    this.player.hp = 4;
+
+    // Balanced training kit matching a typical run entering Level 10
+    this.abilities.clear();
+    this.abilities.set('parry', 1);
+    this.abilities.set('dash', 1);
+    this.abilities.set('multijump', 1);
+    this.abilityCooldowns.clear();
+    this.abilityDraftsUsed = 3;
+    this.activeModifiers.clear();
+    this.tempBoostedEnemies = [];
+    this.draftModifiers = [];
+    this.enemyTiers.clear();
+
+    this.loadLevel(MAX_LEVELS);
+    this.phase = 'PLAYING';
+    this.keys.clear();
+    this.sound.bossPhase();
+    this.showBanner('ТРЕНИРОВКА БОССА · Фаза 1: 6 подарков и 2 рычага!', 'amber', 3.6);
     this.emitSnapshot();
   }
 
@@ -803,6 +924,9 @@ export class GameEngine {
     this.playerTrail = [];
     this.trailSampleTimer = 0;
     this.boss = null;
+    this.bossLevers = [];
+    this.bossPlates = [];
+    this.bossWaves = [];
     this.hearts = [];
     this.exitPos = null;
     this.controlInvertTimer = 0;
@@ -832,6 +956,7 @@ export class GameEngine {
     // Reset active cooldowns and transient hitstop cleanly
     this.abilityCooldowns.clear();
     this.hitstop = 0;
+    this.parryImpactPoint = null;
     this.shakeTime = 0;
 
     // Camera immediately centers on spawn
@@ -911,19 +1036,21 @@ export class GameEngine {
           });
         }
       } else if (id === 'clock') {
-        const maxT = Math.max(12, 18 - (tier - 1) * 2.5);
+        const startT = Math.max(12, 18 - (tier - 1) * 2.5);
         this.clock = {
           x: this.blueprint.width / 2,
           y: 130,
           vx: 0,
           vy: 0,
           angle: Math.PI / 2,
-          timeLeft: maxT,
-          maxTime: maxT,
+          timeLeft: Math.min(CLOCK_MAX_WINDUP, startT),
+          maxTime: CLOCK_MAX_WINDUP,
           unleashed: false,
           stunTimer: 0,
           gearSpawnTimer: 1.5,
           handAngle: 0,
+          lastBellSecond: 4,
+          bellPulse: 0,
         };
         this.spawnGear();
         this.spawnGear();
@@ -957,18 +1084,28 @@ export class GameEngine {
       maxHp: 3,
       phase: 1,
       state: 'hover',
-      stateTimer: 1.4,
-      attackTimer: 1.4,
+      stateTimer: 0.9,
+      attackTimer: 0.9,
       attentionTimer: 2.2,
-      giftTimer: 1.0,
+      giftTimer: 0.8,
+      hazardTimer: 3.4,
+      spiralShotTimer: 0,
       targetX: this.blueprint.width / 2,
       targetY: 230,
       dashHitDone: false,
+      dashComboLeft: 0,
+      sweepAngle: 0,
+      sweepSpeed: 0,
+      sweepBeams: 2,
+      sweepParryCooldown: 0,
+      parriedSweepBeams: [],
+      phaseAttackStep: 0,
       rot: 0,
       flashTimer: 0,
       shieldEyes: 0,
       shieldQte: 0,
       pulsePhase: 0,
+      lastAttack: '',
     };
   }
 
@@ -977,10 +1114,17 @@ export class GameEngine {
     if (!b) return;
     b.phase = phase;
     b.state = 'stagger';
-    b.stateTimer = phase === 1 ? 1.1 : 1.5;
-    b.attackTimer = 1.1;
-    b.attentionTimer = phase === 3 ? 2.1 : 2.6;
-    b.giftTimer = 0.8;
+    b.stateTimer = phase === 1 ? 0.9 : 1.15;
+    b.attackTimer = 0.9;
+    b.attentionTimer = phase === 3 ? 2.4 : 3.0;
+    b.giftTimer = 0.7;
+    b.hazardTimer = phase === 3 ? 2.8 : phase === 2 ? 3.4 : 4.2;
+    b.spiralShotTimer = 0;
+    b.dashComboLeft = 0;
+    b.sweepParryCooldown = 0;
+    b.parriedSweepBeams = [];
+    b.phaseAttackStep = 0;
+    b.lastAttack = '';
     b.vx = 0;
     b.vy = 0;
 
@@ -997,21 +1141,28 @@ export class GameEngine {
     this.blotTargetSplats = [];
     this.gifts = [];
     this.ghosts = [];
+    this.bossLevers = [];
+    this.bossPlates = [];
+    this.bossWaves = [];
+    b.shieldEyes = 0;
+    b.shieldQte = 0;
 
     this.giftsCollected = 0;
     if (phase === 1) {
       this.giftsTotal = 6;
-      b.shieldEyes = 2;
-      b.shieldQte = 0;
+      this.bossLevers = [
+        { id: this.nextId++, x: 220, y: 545, pulled: false, anim: 0, label: 'РЫЧАГ' },
+        { id: this.nextId++, x: 1660, y: 545, pulled: false, anim: 0, label: 'РЫЧАГ' },
+      ];
       this.spawnBossCoreGifts(3);
-      this.spawnEyePopup(true);
-      this.showBanner('ФАЗА 1 · Собери 6 подарков и закрой 2 Ока!', 'amber', 3.4);
+      this.showBanner('ФАЗА 1 · Собери 6 подарков и дёрни 2 рычага!', 'amber', 3.6);
     } else if (phase === 2) {
       this.giftsTotal = 8;
-      b.shieldEyes = 0;
-      b.shieldQte = 3;
+      this.bossPlates = [
+        { id: this.nextId++, x: 280, y: 745, w: 120, progress: 0, completed: false, requiresLevers: false, unlocked: true, label: 'ПЕЧАТЬ' },
+        { id: this.nextId++, x: 1600, y: 745, w: 120, progress: 0, completed: false, requiresLevers: false, unlocked: true, label: 'ПЕЧАТЬ' },
+      ];
       this.spawnBossCoreGifts(4);
-      this.spawnQtePrompt(true);
       this.ghosts.push({
         x: 120,
         y: 160,
@@ -1020,20 +1171,22 @@ export class GameEngine {
         stunTimer: 0,
         knockTimer: 0,
       });
-      this.showBanner('ФАЗА 2 · Собери 8 подарков и нажми 3 клавиши Надзора!', 'amber', 3.6);
+      this.showBanner('ФАЗА 2 · Собери 8 подарков и заряди 2 плиты-печати!', 'amber', 3.8);
     } else {
       this.giftsTotal = 10;
-      b.shieldEyes = 2;
-      b.shieldQte = 2;
+      this.bossLevers = [
+        { id: this.nextId++, x: 210, y: 545, pulled: false, anim: 0, label: 'РЫЧАГ' },
+        { id: this.nextId++, x: 1670, y: 545, pulled: false, anim: 0, label: 'РЫЧАГ' },
+      ];
+      this.bossPlates = [
+        { id: this.nextId++, x: 940, y: 690, w: 152, progress: 0, completed: false, requiresLevers: true, unlocked: false, label: 'ПЕРЕГРУЗ' },
+      ];
       this.spawnBossCoreGifts(4);
-      this.spawnEyePopup(true);
-      this.spawnQtePrompt(true);
       this.ghosts.push(
         { x: 120, y: 150, vx: 0, vy: 0, stunTimer: 0, knockTimer: 0 },
         { x: this.blueprint.width - 120, y: 150, vx: 0, vy: 0, stunTimer: 0, knockTimer: 0 },
       );
-      this.spawnBlot();
-      this.showBanner('ФАЗА 3: КОЛЛАПС · 10 подарков, 2 Ока и 2 Надзора!', 'crimson', 3.8);
+      this.showBanner('ФАЗА 3: КОЛЛАПС · 10 подарков, 2 рычага → плита в центре!', 'crimson', 4.0);
     }
     this.emitSnapshot();
   }
@@ -1154,6 +1307,21 @@ export class GameEngine {
         this.togglePause();
       }
       return;
+    }
+
+    // Secret Konami Code (↑↑↓↓←→←→BA by physical e.code, layout-independent) -> Final Boss Training
+    if (!e.repeat && this.phase !== 'PLAYING') {
+      const expected = KONAMI_SEQUENCE[this.konamiIndex];
+      if (code === expected) {
+        this.konamiIndex += 1;
+        if (this.konamiIndex >= KONAMI_SEQUENCE.length) {
+          this.konamiIndex = 0;
+          this.startBossTraining();
+          return;
+        }
+      } else {
+        this.konamiIndex = code === KONAMI_SEQUENCE[0] ? 1 : 0;
+      }
     }
 
     if (this.phase !== 'PLAYING') return;
@@ -1325,7 +1493,8 @@ export class GameEngine {
       }
     } else if (this.phase === 'GAME_OVER' || this.phase === 'VICTORY') {
       if (pressed(0) || pressed(9)) {
-        this.startNewRun();
+        if (this.isTrainingBoss) this.startBossTraining();
+        else this.startNewRun();
       } else if (pressed(1)) {
         this.returnToTitle();
       }
@@ -1470,8 +1639,9 @@ export class GameEngine {
     this.parryCount += 1;
     this.score += 120 + this.combo * 15;
     this.bumpCombo();
-    this.hitstop = 0.075;
-    this.parryOverlay = 0.35;
+    this.hitstop = 0.1;
+    this.parryOverlay = 0.55;
+    this.parryImpactPoint = { x, y };
     this.player.parrySuccessTimer = 0.38;
     this.player.invuln = Math.max(this.player.invuln, 0.45);
     // Refund most of parry cooldown to reward skillful chaining!
@@ -1604,6 +1774,9 @@ export class GameEngine {
       } else if (this.phase === 'PLAYING') {
         if (this.hitstop > 0) {
           this.hitstop = Math.max(0, this.hitstop - rawDt);
+          if (this.hitstop <= 0) {
+            this.parryImpactPoint = null;
+          }
         } else {
           this.update(rawDt);
         }
@@ -1992,6 +2165,7 @@ export class GameEngine {
   }
 
   private updateSaveOnEnd(victory: boolean): void {
+    if (this.isTrainingBoss) return;
     if (this.level > this.save.bestLevel) this.save.bestLevel = this.level;
     if (this.score > this.save.bestScore) this.save.bestScore = this.score;
     if (victory) {
@@ -2190,7 +2364,7 @@ export class GameEngine {
         this.keys.clear();
         this.sound.bossPhase();
         if (perfect) {
-          this.showBanner('ИДЕАЛЬНО · ФАЗА 1 · Собери 6 подарков и закрой 2 Ока!', 'gold', 3.6);
+          this.showBanner('ИДЕАЛЬНО · ФАЗА 1 · Собери 6 подарков и дёрни 2 рычага!', 'gold', 3.8);
         }
         this.emitSnapshot();
         return true;
@@ -2526,7 +2700,10 @@ export class GameEngine {
         this.gears.splice(i, 1);
         const addSec = 7.0;
         const wasUnleashed = c.unleashed;
-        c.timeLeft = Math.min(c.maxTime + 4, Math.max(0, c.timeLeft) + addSec);
+        c.timeLeft = Math.min(CLOCK_MAX_WINDUP, Math.max(0, c.timeLeft) + addSec);
+        if (c.timeLeft > 3.0) {
+          c.lastBellSecond = 4;
+        }
         if (wasUnleashed && c.timeLeft >= 4) {
           c.unleashed = false;
           c.stunTimer = 0;
@@ -2537,17 +2714,33 @@ export class GameEngine {
         this.score += 45;
         this.sound.qteHit();
         this.spawnParticles(g.x, g.y, '#F59E0B', 14, 210, 220);
-        this.spawnFloatingText(g.x, g.y - 20, '+7с ЧАСЫ', '#F59E0B', 17);
+        const cappedLabel = c.timeLeft >= CLOCK_MAX_WINDUP ? 'МАКС 30с' : '+7с ЧАСЫ';
+        this.spawnFloatingText(g.x, g.y - 20, cappedLabel, '#F59E0B', 17);
       }
     }
 
-    c.handAngle += dt * (c.unleashed ? 10 : c.timeLeft < 5 ? 5.5 : 2.2);
+    c.bellPulse = Math.max(0, c.bellPulse - dt * 2.2);
+    c.handAngle += dt * (c.unleashed ? 10 : c.timeLeft <= 3 ? 7.5 : c.timeLeft < 6 ? 4.8 : 2.2);
 
     if (!c.unleashed) {
-      c.timeLeft -= dt;
+      c.timeLeft = Math.max(0, Math.min(CLOCK_MAX_WINDUP, c.timeLeft - dt));
+      if (c.timeLeft > 0 && c.timeLeft <= 3.0) {
+        const sec = Math.ceil(c.timeLeft);
+        if (sec < c.lastBellSecond) {
+          c.lastBellSecond = sec;
+          c.bellPulse = 1.0;
+          this.sound.clockChime(sec);
+          this.shake(4 + (3 - sec) * 2.5, 0.16);
+          this.rumble(0.3 + (3 - sec) * 0.2, 0.45, 130);
+        }
+      } else if (c.timeLeft > 3.0) {
+        c.lastBellSecond = 4;
+      }
       if (c.timeLeft <= 0) {
         c.timeLeft = 0;
         c.unleashed = true;
+        c.lastBellSecond = 4;
+        c.bellPulse = 1.0;
         // Burst in from far side of player so it's always fair
         c.x = px > this.blueprint.width / 2 ? 120 : this.blueprint.width - 120;
         c.y = Math.max(120, Math.min(this.blueprint.height - 140, py - 80));
@@ -3003,11 +3196,189 @@ export class GameEngine {
 
   // --- Level 10 Boss: АБСОЛЮТ ---
 
+  private isBossChallengeDone(): boolean {
+    return (
+      this.bossLevers.every((l) => l.pulled) &&
+      this.bossPlates.every((p) => p.completed)
+    );
+  }
+
+  private getBossConditionLabel(): string {
+    if (this.isBossChallengeDone()) return 'Условие выполнено!';
+    const totalLevers = this.bossLevers.length;
+    const pulledLevers = this.bossLevers.filter((l) => l.pulled).length;
+    const totalPlates = this.bossPlates.length;
+    const donePlates = this.bossPlates.filter((p) => p.completed).length;
+
+    if (totalLevers > 0 && totalPlates > 0) {
+      if (pulledLevers < totalLevers) {
+        return `Рычаги: ${pulledLevers}/${totalLevers} → плита`;
+      }
+      const plate = this.bossPlates[0];
+      const pct = plate ? Math.round(plate.progress * 100) : 0;
+      return `Удержи центр: ${pct}%`;
+    }
+    if (totalLevers > 0) {
+      return `Рычаги: ${pulledLevers}/${totalLevers}`;
+    }
+    if (totalPlates > 0) {
+      return `Плиты: ${donePlates}/${totalPlates}`;
+    }
+    return 'Атака';
+  }
+
+  private updateBossMechanisms(dt: number, realDt: number): void {
+    const px = this.player.x + this.player.w / 2;
+    const py = this.player.y + this.player.h / 2;
+    const pBottom = this.player.y + this.player.h;
+
+    let allLeversPulled = true;
+    for (const lever of this.bossLevers) {
+      if (lever.pulled) {
+        lever.anim = Math.min(1, lever.anim + realDt * 6.5);
+        continue;
+      }
+      allLeversPulled = false;
+      if (Math.hypot(px - lever.x, py - (lever.y - 24)) < 54) {
+        lever.pulled = true;
+        this.sound.leverFlip();
+        this.score += 180;
+        this.bumpCombo();
+        this.shake(7, 0.16);
+        this.rumble(0.45, 0.65, 140);
+        this.spawnShockwave(lever.x, lever.y - 26, 95, '#10B981', 4.5);
+        this.spawnParticles(lever.x, lever.y - 26, '#10B981', 22, 260, 220);
+        const doneCount = this.bossLevers.filter((l) => l.pulled).length;
+        this.spawnFloatingText(
+          lever.x,
+          lever.y - 62,
+          `РЫЧАГ ${doneCount}/${this.bossLevers.length}`,
+          '#34D399',
+          20,
+        );
+        if (doneCount === this.bossLevers.length && this.bossPlates.some((p) => p.requiresLevers && !p.unlocked)) {
+          for (const plate of this.bossPlates) {
+            if (plate.requiresLevers) {
+              plate.unlocked = true;
+              this.spawnShockwave(plate.x, plate.y - 10, 150, '#FDE047', 6);
+            }
+          }
+          this.sound.plateLock();
+          this.showBanner('ЦЕНТРАЛЬНАЯ ПЛИТА ОТКРЫТА! Встань в центр!', 'gold', 3.2);
+        }
+        // Reactive boss counter-barrage when player rips a lever!
+        if (this.boss && this.boss.state !== 'dying' && this.boss.state !== 'exposed') {
+          this.spawnLaser('h', py);
+          this.spawnSpike();
+        }
+        this.emitSnapshot();
+      }
+    }
+
+    for (const plate of this.bossPlates) {
+      if (plate.requiresLevers && allLeversPulled && !plate.unlocked) {
+        plate.unlocked = true;
+      }
+      if (!plate.unlocked || plate.completed) continue;
+
+      const standingOn =
+        Math.abs(px - plate.x) < plate.w / 2 + 16 &&
+        Math.abs(pBottom - plate.y) < 22 &&
+        this.player.vy >= -40;
+
+      if (standingOn) {
+        const prev = plate.progress;
+        plate.progress = Math.min(1, plate.progress + dt * 0.58);
+        if (Math.random() < 0.35) {
+          this.spawnParticles(
+            plate.x + (Math.random() - 0.5) * plate.w * 0.8,
+            plate.y - 6,
+            '#FDE047',
+            1,
+            90,
+            -120,
+          );
+        }
+        if (Math.floor(prev * 4) !== Math.floor(plate.progress * 4) && plate.progress < 1) {
+          this.sound.qteHit();
+        }
+        if (plate.progress >= 1) {
+          plate.completed = true;
+          this.sound.plateLock();
+          this.score += 240;
+          this.bumpCombo();
+          this.shake(10, 0.22);
+          this.rumble(0.55, 0.8, 180);
+          this.spawnShockwave(plate.x, plate.y - 8, 140, '#10B981', 5.5);
+          this.spawnParticles(plate.x, plate.y - 8, '#34D399', 26, 320, 260);
+          this.spawnFloatingText(plate.x, plate.y - 54, `${plate.label} ГОТОВА!`, '#34D399', 21);
+          if (this.boss) {
+            this.projectiles.push({
+              x: plate.x,
+              y: plate.y - 20,
+              vx: 0,
+              vy: -320,
+              radius: 16,
+              color: '#34D399',
+              friendly: true,
+              homingBoss: true,
+              life: 4.0,
+            });
+            // Boss retaliates with an expanding ring of orbs
+            if (this.boss.state !== 'dying' && this.boss.state !== 'exposed') {
+              const count = this.boss.phase === 3 ? 10 : 8;
+              for (let k = 0; k < count; k++) {
+                const ang = (k / count) * Math.PI * 2;
+                this.projectiles.push({
+                  x: this.boss.x + Math.cos(ang) * this.boss.radius,
+                  y: this.boss.y + Math.sin(ang) * this.boss.radius,
+                  vx: Math.cos(ang) * 410,
+                  vy: Math.sin(ang) * 410,
+                  radius: 11,
+                  color: k % 3 === 0 ? '#FDE047' : '#EF4444',
+                  friendly: false,
+                  life: 4.2,
+                });
+              }
+            }
+          }
+          this.emitSnapshot();
+        }
+      } else if (plate.progress > 0) {
+        // Gentle decay so dodging dashes/lasers stays fair
+        plate.progress = Math.max(0, plate.progress - dt * 0.11);
+      }
+    }
+  }
+
+  private exposeBossCore(): void {
+    const b = this.boss;
+    if (!b || b.state === 'exposed' || b.state === 'dying') return;
+    b.state = 'exposed';
+    b.stateTimer = b.phase === 3 ? 5.6 : 6.4;
+    b.vx = 0;
+    b.vy = 0;
+    b.dashComboLeft = 0;
+    b.flashTimer = 0.4;
+    // Clear active lethal attacks so the break window feels triumphant and readable
+    this.lasers = [];
+    this.bossWaves = [];
+    this.projectiles = this.projectiles.filter((pr) => pr.friendly);
+    this.hitstop = 0.1;
+    this.shake(15, 0.34);
+    this.rumble(0.75, 1.0, 260);
+    this.sound.bossShieldBreak();
+    this.spawnShockwave(b.x, b.y, 260, '#FDE047', 8);
+    this.spawnParticles(b.x, b.y, '#FDE047', 36, 420, 220);
+    this.showBanner('ЩИТ СЛОМАН! ВРЕЖЬСЯ ИЛИ ПАРИРУЙ В ЯДРО!', 'gold', 3.4);
+    this.emitSnapshot();
+  }
+
   private checkBossPhaseBreak(): void {
     const b = this.boss;
-    if (!b || b.state === 'dying') return;
-    if (this.giftsCollected >= this.giftsTotal && b.shieldEyes === 0 && b.shieldQte === 0) {
-      this.damageBoss(1);
+    if (!b || b.state === 'dying' || b.state === 'exposed') return;
+    if (this.giftsCollected >= this.giftsTotal && this.isBossChallengeDone()) {
+      this.exposeBossCore();
     }
   }
 
@@ -3015,23 +3386,30 @@ export class GameEngine {
     const b = this.boss;
     if (!b || b.state === 'dying') return;
 
-    // On boss phases, shield/gifts must BOTH be complete to break a phase bar
-    const phaseReady = this.giftsCollected >= this.giftsTotal && b.shieldEyes === 0 && b.shieldQte === 0;
+    const phaseReady = this.giftsCollected >= this.giftsTotal && this.isBossChallengeDone();
     if (!phaseReady) {
-      // Friendly spear or parry while shield is up still rewards chip stagger / knocks 1 shield condition!
       b.flashTimer = 0.14;
       this.shake(4, 0.1);
       return;
     }
 
+    // If shield just finished and boss isn't exposed yet, expose it dramatically first!
+    if (b.state !== 'exposed') {
+      this.exposeBossCore();
+      return;
+    }
+
     b.hp = Math.max(0, b.hp - dmg);
-    b.flashTimer = 0.28;
-    this.score += 500;
-    this.shake(14, 0.28);
+    b.flashTimer = 0.38;
+    this.hitstop = 0.12;
+    this.parryOverlay = 0.65;
+    this.score += 650;
+    this.shake(18, 0.34);
+    this.rumble(0.85, 1.0, 280);
     this.sound.bossHit();
-    this.spawnShockwave(b.x, b.y, 200, '#FDE047', 7);
-    this.spawnParticles(b.x, b.y, '#FBBF24', 34, 380, 240);
-    this.spawnFloatingText(b.x, b.y - b.radius - 14, 'ФАЗА ПРОБИТА!', '#FDE047', 24);
+    this.spawnShockwave(b.x, b.y, 240, '#FDE047', 8);
+    this.spawnParticles(b.x, b.y, '#FBBF24', 44, 460, 240);
+    this.spawnFloatingText(b.x, b.y - b.radius - 18, 'ФАЗА ПРОБИТА!', '#FDE047', 26);
 
     if (b.hp === 2) {
       this.sound.bossPhase();
@@ -3052,6 +3430,9 @@ export class GameEngine {
       this.mines = [];
       this.spikes = [];
       this.ghosts = [];
+      this.bossLevers = [];
+      this.bossPlates = [];
+      this.bossWaves = [];
       this.blot = null;
       this.blotTargetSplats = [];
       this.lastLevelPerfect = !this.tookDamageThisLevel;
@@ -3066,12 +3447,118 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
+  private pickNextBossAttack(b: BossEntity, px: number, py: number): void {
+    // Phase 3 (КОЛЛАПС) has its own completely distinct exclusive attack arsenal!
+    const pool =
+      b.phase === 3
+        ? ['cataclysm', 'collapse_vortex', 'guillotine'].filter((a) => a !== b.lastAttack)
+        : ['dash_chain', 'slam', 'sweep', 'spiral'].filter((a) => a !== b.lastAttack);
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    b.lastAttack = chosen;
+    b.phaseAttackStep = 0;
+
+    if (chosen === 'cataclysm') {
+      b.state = 'cataclysm';
+      b.stateTimer = 2.65;
+      b.spiralShotTimer = 0.1;
+      this.sound.telegraph('laser');
+      return;
+    }
+    if (chosen === 'collapse_vortex') {
+      b.state = 'collapse_vortex';
+      b.stateTimer = 2.85;
+      b.spiralShotTimer = 0.12;
+      this.sound.bossPhase();
+      this.spawnShockwave(this.blueprint.width / 2, 460, 260, '#EF4444', 6);
+      return;
+    }
+    if (chosen === 'guillotine') {
+      b.state = 'guillotine';
+      b.stateTimer = 2.45;
+      b.spiralShotTimer = 0.12;
+      this.sound.telegraph('stop');
+      return;
+    }
+
+    if (chosen === 'dash_chain') {
+      b.dashComboLeft = 2;
+      b.state = 'aim_dash';
+      b.stateTimer = b.phase === 2 ? 0.58 : 0.66;
+      b.targetX = px;
+      b.targetY = py;
+      b.dashHitDone = false;
+      this.sound.telegraph('dash');
+    } else if (chosen === 'slam') {
+      b.state = 'aim_slam';
+      b.stateTimer = 0.72;
+      b.targetX = Math.max(150, Math.min(this.blueprint.width - 150, px));
+      b.targetY = 848;
+      this.sound.telegraph('jump');
+    } else if (chosen === 'sweep') {
+      b.state = 'charge_sweep';
+      b.stateTimer = 0.92;
+      b.sweepBeams = 2;
+      b.sweepParryCooldown = 0;
+      b.parriedSweepBeams = [];
+      b.sweepAngle = Math.atan2(py - 440, px - this.blueprint.width / 2) + 0.55;
+      b.sweepSpeed = (Math.random() < 0.5 ? 1 : -1) * (b.phase === 2 ? 0.95 : 0.8);
+      this.sound.telegraph('laser');
+    } else {
+      b.state = 'spiral';
+      b.stateTimer = 1.75;
+      b.spiralShotTimer = 0.05;
+      this.sound.telegraph('eye');
+    }
+  }
+
+  private updateBossWaves(dt: number): void {
+    if (this.bossWaves.length === 0) return;
+    const px = this.player.x + this.player.w / 2;
+    const pBottom = this.player.y + this.player.h;
+
+    for (let i = this.bossWaves.length - 1; i >= 0; i--) {
+      const w = this.bossWaves[i];
+      w.life -= dt;
+      w.x += w.vx * dt;
+      if (w.life <= 0 || w.x < 10 || w.x > this.blueprint.width - 10) {
+        this.bossWaves.splice(i, 1);
+        continue;
+      }
+
+      const hitX = Math.abs(px - w.x) < w.w / 2 + 12;
+      const hitY = pBottom > w.y - w.h + 10;
+      if (hitX && hitY && !w.parried) {
+        if (this.player.parryActive > 0) {
+          w.parried = true;
+          this.onParrySuccess(w.x, w.y - 36, 'ВОЛНА ОТБИТА!');
+          this.bossWaves.splice(i, 1);
+        } else {
+          this.damagePlayer('Абсолют (волна)', Math.sign(w.vx) * 280, -340);
+          w.parried = true;
+        }
+      }
+    }
+  }
+
+  private pointToRayDist(
+    px: number,
+    py: number,
+    ox: number,
+    oy: number,
+    dx: number,
+    dy: number,
+    length: number,
+  ): number {
+    const t = Math.max(0, Math.min(length, (px - ox) * dx + (py - oy) * dy));
+    return Math.hypot(px - (ox + dx * t), py - (oy + dy * t));
+  }
+
   private updateBoss(dt: number, realDt: number): void {
     const b = this.boss;
     if (!b) return;
 
-    b.rot += dt * (b.phase === 3 ? 3.2 : b.phase === 2 ? 2.0 : 1.2);
-    b.pulsePhase += realDt * 4.5;
+    b.rot += dt * (b.state === 'exposed' ? 0.6 : b.phase === 3 ? 3.8 : b.phase === 2 ? 2.5 : 1.5);
+    b.pulsePhase += realDt * 5.2;
     if (b.flashTimer > 0) b.flashTimer -= realDt;
 
     if (b.state === 'dying') {
@@ -3099,14 +3586,40 @@ export class GameEngine {
       return;
     }
 
-    // Constantly check if player already finished both requirements
-    if (this.giftsCollected >= this.giftsTotal && b.shieldEyes === 0 && b.shieldQte === 0) {
-      this.damageBoss(1);
-      return;
-    }
+    this.updateBossMechanisms(realDt, realDt);
+    this.updateBossWaves(dt);
 
     const px = this.player.x + this.player.w / 2;
     const py = this.player.y + this.player.h / 2;
+
+    // Trigger dramatic vulnerable break window as soon as gifts + physical challenge are complete
+    if (b.state !== 'exposed' && this.giftsCollected >= this.giftsTotal && this.isBossChallengeDone()) {
+      this.exposeBossCore();
+      return;
+    }
+
+    // Exposed vulnerable window: Boss drops to center deck glowing gold — dash/jump/parry into it!
+    if (b.state === 'exposed') {
+      const targetX = this.blueprint.width / 2;
+      const targetY = 560 + Math.sin(this.worldTime * 4) * 14;
+      b.x += (targetX - b.x) * Math.min(1, realDt * 5.5);
+      b.y += (targetY - b.y) * Math.min(1, realDt * 5.5);
+      b.stateTimer -= realDt;
+
+      if (Math.hypot(b.x - px, b.y - py) < b.radius + 32) {
+        this.player.vy = -420;
+        this.damageBoss(1);
+        return;
+      }
+
+      if (b.stateTimer <= 0) {
+        // Gentle re-exposure after brief recoil so there is zero softlock
+        b.state = 'stagger';
+        b.stateTimer = 0.7;
+        this.showBanner('ЯДРО ВОССТАНАВЛИВАЕТСЯ!', 'amber', 1.6);
+      }
+      return;
+    }
 
     // Keep phase gifts spawning until all needed for the phase are spawned/collected
     b.giftTimer -= dt;
@@ -3116,25 +3629,30 @@ export class GameEngine {
       b.giftTimer = b.phase === 3 ? 1.8 : 2.2;
     }
 
-    // Non-softlocking phase condition respawns + aggressive attention attacks
+    // Periodic platform pressure so you can't camp safely on decks or plates
+    b.hazardTimer -= dt;
+    if (b.hazardTimer <= 0) {
+      b.hazardTimer = b.phase === 3 ? 2.6 : b.phase === 2 ? 3.5 : 4.5;
+      if (Math.random() < 0.55) {
+        this.spawnSpike();
+      } else {
+        this.spawnMine(px + (Math.random() - 0.5) * 90, py);
+      }
+    }
+
+    // Harassment attention checks (eyes, QTE, stop/jump, blot)
     b.attentionTimer -= dt;
     if (b.attentionTimer <= 0) {
-      b.attentionTimer = b.phase === 3 ? 2.6 : b.phase === 2 ? 3.2 : 3.9;
-      if (b.shieldEyes > this.eyePopups.length) {
+      b.attentionTimer = b.phase === 3 ? 3.2 : b.phase === 2 ? 4.0 : 4.8;
+      const roll = Math.random();
+      if (roll < 0.25 && this.eyePopups.length < 1) {
         this.spawnEyePopup(true);
-      } else if (b.shieldQte > this.qtePrompts.length) {
+      } else if (roll < 0.5 && this.qtePrompts.length < 1) {
         this.spawnQtePrompt(true);
-      } else {
-        const roll = Math.random();
-        if (roll < 0.36 && !this.stopCheck && !this.jumpCheck) {
-          this.spawnStopCheck(true);
-        } else if (roll < 0.72 && !this.stopCheck && !this.jumpCheck) {
-          this.spawnJumpCheck(true);
-        } else if (b.phase === 3 && !this.blot) {
-          this.spawnBlot();
-        } else if (b.phase >= 2) {
-          this.spawnMine();
-        }
+      } else if (roll < 0.75 && !this.stopCheck && !this.jumpCheck) {
+        this.spawnStopCheck(true);
+      } else if (roll < 0.92 && !this.stopCheck && !this.jumpCheck) {
+        this.spawnJumpCheck(true);
       }
     }
 
@@ -3145,88 +3663,60 @@ export class GameEngine {
       b.vy *= 0.88;
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 0.75 : 1.05;
+        b.stateTimer = b.phase === 3 ? 0.38 : b.phase === 2 ? 0.52 : 0.68;
       }
       return;
     }
 
     if (b.state === 'hover') {
-      const hoverX = this.blueprint.width / 2 + Math.sin(this.worldTime * (b.phase === 3 ? 1.45 : 1.1)) * 420;
-      const hoverY = 215 + Math.cos(this.worldTime * 1.65) * 55;
-      b.x += (hoverX - b.x) * Math.min(1, dt * 3.1);
-      b.y += (hoverY - b.y) * Math.min(1, dt * 3.1);
-
+      const hoverX = this.blueprint.width / 2 + Math.sin(this.worldTime * (b.phase === 3 ? 1.8 : 1.35)) * 460;
+      const hoverY = 205 + Math.cos(this.worldTime * 2.1) * 58;
+      b.x += (hoverX - b.x) * Math.min(1, dt * 4.2);
+      b.y += (hoverY - b.y) * Math.min(1, dt * 4.2);
       if (b.stateTimer <= 0) {
-        const pick = Math.random();
-        if (pick < 0.34) {
-          b.state = 'aim_dash';
-          b.stateTimer = b.phase === 3 ? 0.62 : b.phase === 2 ? 0.72 : 0.8;
-          b.targetX = px;
-          b.targetY = py;
-          b.dashHitDone = false;
-          this.sound.telegraph('dash');
-        } else if (pick < 0.68) {
-          b.state = 'orb_volley';
-          b.stateTimer = b.phase === 3 ? 0.9 : 1.15;
-          const count = b.phase === 3 ? 9 : b.phase === 2 ? 7 : 5;
-          const baseAng = Math.atan2(py - b.y, px - b.x);
-          const orbSpd = b.phase === 3 ? 520 : b.phase === 2 ? 450 : 390;
-          for (let i = 0; i < count; i++) {
-            const spread = (i - (count - 1) / 2) * (b.phase === 3 ? 0.22 : 0.21);
-            const ang = baseAng + spread;
-            this.projectiles.push({
-              x: b.x + Math.cos(ang) * b.radius,
-              y: b.y + Math.sin(ang) * b.radius,
-              vx: Math.cos(ang) * orbSpd,
-              vy: Math.sin(ang) * orbSpd,
-              radius: 12,
-              color: i === Math.floor(count / 2) ? '#FDE047' : '#EF4444',
-              friendly: false,
-              life: 4.5,
-            });
-          }
-          this.sound.telegraph('laser');
-        } else {
-          b.state = 'laser_volley';
-          b.stateTimer = b.phase === 3 ? 1.05 : 1.3;
-          this.spawnLaser('h', py);
-          if (b.phase >= 2) this.spawnLaser('v', px);
-          if (b.phase === 3) {
-            this.spawnLaser('h', Math.max(180, Math.min(this.blueprint.height - 140, py - 180)));
-            this.spawnMine();
-          }
-        }
+        this.pickNextBossAttack(b, px, py);
       }
     } else if (b.state === 'aim_dash') {
-      if (b.stateTimer > 0.24) {
+      if (b.stateTimer > 0.16) {
         b.targetX = px;
         b.targetY = py;
       }
       if (b.stateTimer <= 0) {
         b.state = 'dash';
-        b.stateTimer = 0.5;
+        b.stateTimer = 0.44;
         const ang = Math.atan2(b.targetY - b.y, b.targetX - b.x);
-        const spd = b.phase === 3 ? 1060 : b.phase === 2 ? 960 : 880;
+        const spd = b.phase === 3 ? 1180 : b.phase === 2 ? 1080 : 980;
         b.vx = Math.cos(ang) * spd;
         b.vy = Math.sin(ang) * spd;
+        this.sound.dash();
       }
     } else if (b.state === 'dash') {
       b.x += b.vx * dt;
       b.y += b.vy * dt;
+      if (Math.random() < 0.75) {
+        this.afterimages.push({
+          x: b.x - b.radius * 0.65,
+          y: b.y - b.radius * 0.65,
+          w: b.radius * 1.3,
+          h: b.radius * 1.3,
+          color: b.phase === 3 ? '#EF4444' : '#F43F5E',
+          life: 0.22,
+          maxLife: 0.22,
+        });
+      }
       if (!b.dashHitDone && Math.hypot(b.x - px, b.y - py) < b.radius + 14) {
         if (this.player.parryActive > 0) {
           b.dashHitDone = true;
+          b.dashComboLeft = 0;
           b.state = 'stagger';
-          b.stateTimer = 1.25;
+          b.stateTimer = 1.1;
           this.onParrySuccess(b.x, b.y, 'КОНТРУДАР!');
-          if (b.shieldEyes > 0) {
-            b.shieldEyes -= 1;
-            if (this.eyePopups.length > 0) this.eyePopups.shift();
-          } else if (b.shieldQte > 0) {
-            b.shieldQte -= 1;
-            if (this.qtePrompts.length > 0) this.qtePrompts.shift();
+          const openPlate = this.bossPlates.find((p) => p.unlocked && !p.completed);
+          if (openPlate) {
+            openPlate.progress = Math.min(1, openPlate.progress + 0.45);
           }
           this.checkBossPhaseBreak();
+          return;
         } else {
           b.dashHitDone = true;
           this.damagePlayer('Абсолют', Math.sign(b.vx) * 340, -310);
@@ -3241,13 +3731,238 @@ export class GameEngine {
       ) {
         this.shake(8, 0.16);
         this.spawnShockwave(b.x, b.y, 130, '#EF4444', 5);
+        b.dashComboLeft -= 1;
+        if (b.dashComboLeft > 0) {
+          b.state = 'aim_dash';
+          b.stateTimer = b.phase === 3 ? 0.36 : 0.44;
+          b.targetX = px;
+          b.targetY = py;
+          b.dashHitDone = false;
+          this.sound.telegraph('dash');
+        } else {
+          b.state = 'hover';
+          b.stateTimer = b.phase === 3 ? 0.4 : b.phase === 2 ? 0.54 : 0.72;
+        }
+      }
+    } else if (b.state === 'aim_slam') {
+      // Swiftly drift above target X before dropping like a hammer
+      b.x += (b.targetX - b.x) * Math.min(1, dt * 8.0);
+      b.y += (170 - b.y) * Math.min(1, dt * 7.5);
+      if (b.stateTimer > 0.25) {
+        b.targetX = Math.max(150, Math.min(this.blueprint.width - 150, px));
+      }
+      if (b.stateTimer <= 0) {
+        b.state = 'slam';
+        b.stateTimer = 0.65;
+        b.dashHitDone = false;
+        b.vx = 0;
+        b.vy = 1380;
+      }
+    } else if (b.state === 'slam') {
+      b.y += b.vy * dt;
+      if (!b.dashHitDone && Math.hypot(b.x - px, b.y - py) < b.radius + 16) {
+        b.dashHitDone = true;
+        this.damagePlayer('Абсолют (удар)', Math.sign(px - b.x || 1) * 320, -340);
+      }
+      if (b.y >= 848) {
+        b.y = 848;
+        b.vy = 0;
+        this.sound.bossSlam();
+        this.shake(15, 0.28);
+        this.rumble(0.7, 0.95, 220);
+        this.spawnShockwave(b.x, 916, 180, '#F97316', 7);
+        this.spawnParticles(b.x, 912, '#F97316', 28, 380, 260);
+        const waveSpd = b.phase === 3 ? 660 : b.phase === 2 ? 590 : 530;
+        this.bossWaves.push(
+          { x: b.x - 40, y: 920, vx: -waveSpd, w: 34, h: 74, life: 2.2, parried: false },
+          { x: b.x + 40, y: 920, vx: waveSpd, w: 34, h: 74, life: 2.2, parried: false },
+        );
+        if (b.phase === 3) {
+          this.spawnSpike();
+        }
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 0.65 : b.phase === 2 ? 0.85 : 1.05;
+        b.stateTimer = b.phase === 3 ? 0.45 : 0.65;
+      }
+    } else if (b.state === 'charge_sweep') {
+      const cx = this.blueprint.width / 2;
+      const cy = 440;
+      b.x += (cx - b.x) * Math.min(1, dt * 6.5);
+      b.y += (cy - b.y) * Math.min(1, dt * 6.5);
+      if (b.stateTimer <= 0) {
+        b.state = 'sweep';
+        b.stateTimer = b.phase === 3 ? 2.55 : 2.15;
+        this.sound.laserFire();
+        this.shake(7, 0.2);
+      }
+    } else if (b.state === 'sweep') {
+      if (b.sweepParryCooldown > 0) b.sweepParryCooldown = Math.max(0, b.sweepParryCooldown - dt);
+      b.sweepAngle += b.sweepSpeed * dt;
+      for (let i = 0; i < b.sweepBeams; i++) {
+        if (b.parriedSweepBeams.includes(i)) continue;
+        const ang = b.sweepAngle + (i / b.sweepBeams) * Math.PI * 2;
+        const dx = Math.cos(ang);
+        const dy = Math.sin(ang);
+        const dist = this.pointToRayDist(px, py, b.x, b.y, dx, dy, 1600);
+        if (dist < 22 && Math.hypot(px - b.x, py - b.y) > b.radius * 0.5) {
+          if (this.player.parryActive > 0 && b.sweepParryCooldown <= 0) {
+            b.parriedSweepBeams.push(i);
+            b.sweepParryCooldown = 0.25;
+            this.player.invuln = Math.max(this.player.invuln, 0.35);
+            this.onParrySuccess(px, py, 'ЛУЧ ПАРИРОВАН!');
+          } else if (b.sweepParryCooldown <= 0) {
+            this.damagePlayer('Абсолют (луч)', -dy * 220, -240);
+          }
+        }
+      }
+      if (b.stateTimer <= 0) {
+        b.state = 'hover';
+        b.stateTimer = b.phase === 3 ? 0.4 : 0.6;
+      }
+    } else if (b.state === 'spiral') {
+      const hoverX = this.blueprint.width / 2 + Math.sin(this.worldTime * 1.4) * 260;
+      b.x += (hoverX - b.x) * Math.min(1, dt * 3.5);
+      b.y += (260 - b.y) * Math.min(1, dt * 3.5);
+      b.spiralShotTimer -= dt;
+      if (b.spiralShotTimer <= 0) {
+        b.spiralShotTimer = b.phase === 3 ? 0.16 : b.phase === 2 ? 0.2 : 0.25;
+        const arms = b.phase === 3 ? 4 : 3;
+        const base = this.worldTime * 3.4;
+        const spd = b.phase === 3 ? 480 : 410;
+        for (let i = 0; i < arms; i++) {
+          const ang = base + (i / arms) * Math.PI * 2;
+          const isParryOrb = i === 0 && Math.floor(this.worldTime * 4) % 2 === 0;
+          this.projectiles.push({
+            x: b.x + Math.cos(ang) * b.radius,
+            y: b.y + Math.sin(ang) * b.radius,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            radius: isParryOrb ? 13 : 10,
+            color: isParryOrb ? '#FDE047' : '#EF4444',
+            friendly: false,
+            life: 4.5,
+          });
+        }
+        this.sound.telegraph('mine');
+      }
+      if (b.stateTimer <= 0) {
+        b.state = 'hover';
+        b.stateTimer = b.phase === 3 ? 0.4 : 0.58;
+      }
+    } else if (b.state === 'cataclysm') {
+      // Phase 3 Exclusive #1: 3 staggered sky-pillar meteor barrages sweeping the arena
+      b.x += (this.blueprint.width / 2 - b.x) * Math.min(1, dt * 5.0);
+      b.y += (175 - b.y) * Math.min(1, dt * 5.0);
+      b.spiralShotTimer -= dt;
+      if (b.spiralShotTimer <= 0 && b.phaseAttackStep < 3) {
+        b.phaseAttackStep += 1;
+        b.spiralShotTimer = 0.72;
+        const stepOffset = (b.phaseAttackStep - 2) * 140;
+        const centerX = Math.max(180, Math.min(this.blueprint.width - 180, px + stepOffset * 0.45));
+        this.spawnLaser('v', centerX);
+        this.spawnLaser('v', Math.max(100, centerX - 380));
+        this.spawnLaser('v', Math.min(this.blueprint.width - 100, centerX + 380));
+        this.spawnLaser('v', Math.max(100, centerX - 720));
+        this.spawnLaser('v', Math.min(this.blueprint.width - 100, centerX + 720));
+        this.spawnMine(px + (Math.random() - 0.5) * 160, Math.min(860, py));
+        this.shake(6, 0.14);
+      }
+      if (b.stateTimer <= 0) {
+        b.state = 'hover';
+        b.stateTimer = 0.4;
+      }
+    } else if (b.state === 'collapse_vortex') {
+      // Phase 3 Exclusive #2: Gravity Vortex pulls player inward while firing counter-rotating rings
+      const cx = this.blueprint.width / 2;
+      const cy = 460;
+      b.x += (cx - b.x) * Math.min(1, dt * 6.0);
+      b.y += (cy - b.y) * Math.min(1, dt * 6.0);
+
+      const dx = b.x - px;
+      const dy = b.y - py;
+      const dist = Math.hypot(dx, dy);
+      if (dist > b.radius + 18 && dist < 860 && this.player.dashActive <= 0) {
+        const pull = 250 * dt;
+        this.player.vx += (dx / dist) * pull * 3.1;
+        this.player.vy += (dy / dist) * pull * 1.4;
+      } else if (dist <= b.radius + 14) {
+        if (this.player.parryActive > 0) {
+          this.player.invuln = Math.max(this.player.invuln, 0.35);
+          this.onParrySuccess(b.x, b.y, 'ВИХРЬ ОТБИТ!');
+          this.player.vx = -Math.sign(dx || 1) * 420;
+          this.player.vy = -340;
+        } else {
+          this.damagePlayer('Абсолют (коллапс)', -Math.sign(dx || 1) * 340, -300);
+        }
+      }
+
+      b.spiralShotTimer -= dt;
+      if (b.spiralShotTimer <= 0) {
+        b.spiralShotTimer = 0.34;
+        b.phaseAttackStep += 1;
+        const count = 8;
+        const spin = b.phaseAttackStep * (b.phaseAttackStep % 2 === 0 ? 0.39 : -0.39);
+        for (let i = 0; i < count; i++) {
+          const ang = spin + (i / count) * Math.PI * 2;
+          const isParryOrb = i === 0 || i === 4;
+          this.projectiles.push({
+            x: b.x + Math.cos(ang) * (b.radius + 6),
+            y: b.y + Math.sin(ang) * (b.radius + 6),
+            vx: Math.cos(ang) * 445,
+            vy: Math.sin(ang) * 445,
+            radius: isParryOrb ? 13 : 10,
+            color: isParryOrb ? '#FDE047' : '#F43F5E',
+            friendly: false,
+            life: 4.0,
+          });
+        }
+        this.spawnParticles(
+          b.x + (Math.random() - 0.5) * 260,
+          b.y + (Math.random() - 0.5) * 260,
+          '#FB7185',
+          6,
+          140,
+          0,
+        );
+        this.sound.telegraph('eye');
+      }
+
+      if (b.stateTimer <= 0) {
+        b.state = 'hover';
+        b.stateTimer = 0.42;
+      }
+    } else if (b.state === 'guillotine') {
+      // Phase 3 Exclusive #3: Closing pincer waves from BOTH walls + alternating laser cage
+      const flankX = px < this.blueprint.width / 2 ? this.blueprint.width - 260 : 260;
+      b.x += (flankX - b.x) * Math.min(1, dt * 6.0);
+      b.y += (280 - b.y) * Math.min(1, dt * 5.0);
+      b.spiralShotTimer -= dt;
+      if (b.spiralShotTimer <= 0 && b.phaseAttackStep < 2) {
+        b.phaseAttackStep += 1;
+        b.spiralShotTimer = 0.95;
+        // Closing pincer shockwave walls racing toward center from both edges!
+        this.bossWaves.push(
+          { x: 70, y: 920, vx: 620, w: 36, h: 78, life: 2.2, parried: false },
+          { x: this.blueprint.width - 70, y: 920, vx: -620, w: 36, h: 78, life: 2.2, parried: false },
+        );
+        if (b.phaseAttackStep === 1) {
+          this.spawnLaser('h', 540);
+          this.spawnLaser('h', 745);
+        } else {
+          this.spawnLaser('h', 410);
+          this.spawnLaser('h', 690);
+          this.spawnLaser('v', px);
+        }
+        this.sound.bossSlam();
+        this.shake(10, 0.2);
+      }
+      if (b.stateTimer <= 0) {
+        b.state = 'hover';
+        b.stateTimer = 0.4;
       }
     } else {
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 0.65 : 0.95;
+        b.stateTimer = b.phase === 3 ? 0.4 : 0.65;
       }
     }
   }
@@ -3328,6 +4043,11 @@ export class GameEngine {
       ctx.lineTo(this.viewW, y);
     }
     ctx.stroke();
+
+    // Giant atmospheric background Clock dial (Часы enemy)
+    if (this.clock && !this.boss && this.phase === 'PLAYING') {
+      this.drawBackgroundClock(ctx, this.clock);
+    }
 
     // Apply camera + shake
     let sx = 0;
@@ -3558,6 +4278,31 @@ export class GameEngine {
       ctx.restore();
     }
 
+    // Boss arena shockwave walls
+    for (const w of this.bossWaves) {
+      ctx.save();
+      ctx.translate(w.x, w.y);
+      const grad = ctx.createLinearGradient(0, -w.h, 0, 0);
+      grad.addColorStop(0, '#FEF08A');
+      grad.addColorStop(0.35, '#F97316');
+      grad.addColorStop(1, 'rgba(239, 68, 68, 0.18)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-w.w * 0.7, 0);
+      ctx.quadraticCurveTo(0, -w.h * 1.15, w.w * 0.7, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#FEF08A';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Boss arena physical challenges (conduits, levers, pressure plates)
+    if (this.boss && (this.bossLevers.length > 0 || this.bossPlates.length > 0)) {
+      this.drawBossMechanisms(ctx, this.boss);
+    }
+
     // Boss
     if (this.boss) {
       this.drawBoss(ctx, this.boss);
@@ -3665,6 +4410,30 @@ export class GameEngine {
     if (this.parryOverlay > 0) {
       ctx.fillStyle = `rgba(253, 224, 71, ${this.parryOverlay * 0.35})`;
       ctx.fillRect(0, 0, this.viewW, this.viewH);
+    }
+    if (this.hitstop > 0 && this.parryImpactPoint) {
+      // Crisp 0.1s parry impact-frame burst around the contact point
+      const ix = this.parryImpactPoint.x - this.camX;
+      const iy = this.parryImpactPoint.y - this.camY;
+      ctx.save();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.fillRect(0, 0, this.viewW, this.viewH);
+      ctx.translate(ix, iy);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 48, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = '#FEF08A';
+      ctx.lineWidth = 5;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + 0.2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 28, Math.sin(a) * 28);
+        ctx.lineTo(Math.cos(a) * 86, Math.sin(a) * 86);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
     if (this.damageOverlay > 0) {
       ctx.fillStyle = `rgba(239, 68, 68, ${this.damageOverlay * 0.42})`;
@@ -3924,7 +4693,7 @@ export class GameEngine {
     // Telegraph laser for Boss dash
     if (b.state === 'aim_dash') {
       const ang = Math.atan2(b.targetY - b.y, b.targetX - b.x);
-      ctx.strokeStyle = b.stateTimer < 0.25 ? '#FDE047' : 'rgba(239, 68, 68, 0.78)';
+      ctx.strokeStyle = b.stateTimer < 0.2 ? '#FDE047' : 'rgba(239, 68, 68, 0.8)';
       ctx.lineWidth = 5;
       ctx.setLineDash([16, 10]);
       ctx.beginPath();
@@ -3934,12 +4703,116 @@ export class GameEngine {
       ctx.setLineDash([]);
     }
 
+    // Sky Slam drop column telegraph
+    if (b.state === 'aim_slam') {
+      const flash = Math.sin(this.worldTime * 36) > 0;
+      ctx.fillStyle = flash ? 'rgba(249, 115, 22, 0.25)' : 'rgba(239, 68, 68, 0.14)';
+      ctx.fillRect(b.targetX - 58, b.y, 116, 920 - b.y);
+      ctx.strokeStyle = '#F97316';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 8]);
+      ctx.beginPath();
+      ctx.moveTo(b.targetX, b.y);
+      ctx.lineTo(b.targetX, 920);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Phase 3 Gravity Vortex pull visualization
+    if (b.state === 'collapse_vortex') {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      const vortexGrad = ctx.createRadialGradient(0, 0, b.radius, 0, 0, 520);
+      vortexGrad.addColorStop(0, 'rgba(239, 68, 68, 0.28)');
+      vortexGrad.addColorStop(0.5, 'rgba(159, 18, 57, 0.12)');
+      vortexGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = vortexGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, 520, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let r = 0; r < 3; r++) {
+        const phase = (this.worldTime * 1.6 + r * 0.33) % 1;
+        const rad = b.radius + (1 - phase) * 380;
+        ctx.strokeStyle = `rgba(251, 113, 133, ${phase * 0.45})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, rad, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Rotating Laser Cross telegraph & lethal beams (muted gold when parried!)
+    if (b.state === 'charge_sweep' || b.state === 'sweep') {
+      const active = b.state === 'sweep';
+      ctx.save();
+      for (let i = 0; i < b.sweepBeams; i++) {
+        const ang = b.sweepAngle + (i / b.sweepBeams) * Math.PI * 2;
+        const ex = b.x + Math.cos(ang) * 1600;
+        const ey = b.y + Math.sin(ang) * 1600;
+        const isParried = b.parriedSweepBeams.includes(i);
+        if (!active) {
+          ctx.strokeStyle = Math.sin(this.worldTime * 32) > 0 ? '#FDE047' : 'rgba(239, 68, 68, 0.72)';
+          ctx.lineWidth = 3;
+          ctx.setLineDash([14, 10]);
+          ctx.beginPath();
+          ctx.moveTo(b.x, b.y);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (isParried) {
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.32)';
+          ctx.lineWidth = 10;
+          ctx.lineCap = 'round';
+          ctx.setLineDash([18, 12]);
+          ctx.beginPath();
+          ctx.moveTo(b.x, b.y);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else {
+          ctx.strokeStyle = '#EF4444';
+          ctx.lineWidth = 30;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(b.x, b.y);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.strokeStyle = '#FEF2F2';
+          ctx.lineWidth = 10;
+          ctx.beginPath();
+          ctx.moveTo(b.x, b.y);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.translate(b.x, b.y);
 
-    // Shield halo if Eyes/QTE shield is active
-    if (b.shieldEyes > 0 || b.shieldQte > 0) {
-      ctx.strokeStyle = '#F43F5E';
+    // Vulnerable break window ring!
+    if (b.state === 'exposed') {
+      const maxT = b.phase === 3 ? 5.6 : 6.4;
+      const pct = Math.max(0, Math.min(1, b.stateTimer / maxT));
+      const pulse = 1 + Math.sin(this.worldTime * 14) * 0.08;
+      ctx.fillStyle = 'rgba(253, 224, 71, 0.2)';
+      ctx.beginPath();
+      ctx.arc(0, 0, (b.radius + 42) * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FDE047';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(0, 0, b.radius + 32, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+      ctx.stroke();
+      ctx.textAlign = 'center';
+      ctx.font = '700 18px "Russo One", system-ui, sans-serif';
+      ctx.fillStyle = '#FEF08A';
+      ctx.fillText('УДАРЬ ЯДРО!', 0, -b.radius - 42);
+    } else if (this.giftsCollected < this.giftsTotal || !this.isBossChallengeDone()) {
+      ctx.strokeStyle = this.isBossChallengeDone() ? '#FBBF24' : '#F43F5E';
       ctx.lineWidth = 4;
       ctx.setLineDash([12, 8]);
       ctx.beginPath();
@@ -3951,7 +4824,16 @@ export class GameEngine {
     // Outer rotating geometric crown
     ctx.save();
     ctx.rotate(b.rot);
-    const outerColor = b.flashTimer > 0 ? '#FEF08A' : b.phase === 3 ? '#EF4444' : b.phase === 2 ? '#F59E0B' : '#E11D48';
+    const outerColor =
+      b.state === 'exposed'
+        ? '#FDE047'
+        : b.flashTimer > 0
+        ? '#FEF08A'
+        : b.phase === 3
+        ? '#EF4444'
+        : b.phase === 2
+        ? '#F59E0B'
+        : '#E11D48';
     ctx.strokeStyle = outerColor;
     ctx.lineWidth = 6;
     const sides = b.phase === 3 ? 8 : 6;
@@ -4016,6 +4898,124 @@ export class GameEngine {
     ctx.beginPath();
     ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+
+  private drawBackgroundClock(ctx: CanvasRenderingContext2D, c: ClockEntity): void {
+    const cx = this.viewW / 2;
+    const cy = this.viewH * 0.48;
+    const baseR = Math.min(this.viewW, this.viewH) * 0.41;
+    const pulseScale = 1 + c.bellPulse * 0.06;
+    const isUrgent = !c.unleashed && c.timeLeft <= 3.0;
+    const ratio = c.unleashed ? 0 : Math.max(0, Math.min(1, c.timeLeft / CLOCK_MAX_WINDUP));
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(pulseScale, pulseScale);
+
+    // Soft radial aura behind the clock dial (pulses crimson on final 3 chimes!)
+    const auraColor = c.unleashed || isUrgent ? '239, 68, 68' : '245, 158, 11';
+    const auraAlpha = c.unleashed ? 0.14 : isUrgent ? 0.14 + c.bellPulse * 0.24 : 0.06;
+    const aura = ctx.createRadialGradient(0, 0, baseR * 0.2, 0, 0, baseR * 1.18);
+    aura.addColorStop(0, `rgba(${auraColor}, ${auraAlpha})`);
+    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 0, baseR * 1.18, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Expanding bell shock ring during final 3 seconds
+    if (c.bellPulse > 0.02) {
+      ctx.strokeStyle = `rgba(248, 113, 113, ${c.bellPulse * 0.45})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(0, 0, baseR * (1 + (1 - c.bellPulse) * 0.28), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Outer engraved dial ring
+    ctx.strokeStyle = c.unleashed || isUrgent
+      ? `rgba(239, 68, 68, ${0.26 + c.bellPulse * 0.25})`
+      : 'rgba(245, 158, 11, 0.16)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, baseR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Subtle inner decorative ring
+    ctx.strokeStyle = c.unleashed || isUrgent ? 'rgba(248, 113, 113, 0.14)' : 'rgba(251, 191, 36, 0.09)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, baseR * 0.82, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 60 subtle minute/second ticks & 12 bold hour ticks
+    for (let i = 0; i < 60; i++) {
+      const a = (i / 60) * Math.PI * 2 - Math.PI / 2;
+      const major = i % 5 === 0;
+      const rIn = major ? baseR * 0.85 : baseR * 0.92;
+      const rOut = baseR * 0.96;
+      ctx.strokeStyle = major
+        ? c.unleashed || isUrgent
+          ? 'rgba(254, 202, 202, 0.28)'
+          : 'rgba(253, 224, 71, 0.2)'
+        : 'rgba(148, 163, 184, 0.09)';
+      ctx.lineWidth = major ? 4 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+      ctx.lineTo(Math.cos(a) * rOut, Math.sin(a) * rOut);
+      ctx.stroke();
+    }
+
+    // Thick sweeping countdown arc (timeLeft / 30s)
+    if (ratio > 0) {
+      ctx.strokeStyle = isUrgent ? `rgba(239, 68, 68, ${0.38 + c.bellPulse * 0.35})` : 'rgba(245, 158, 11, 0.24)';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, 0, baseR * 0.78, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+      ctx.stroke();
+      ctx.lineCap = 'butt';
+    }
+
+    // Giant faint rotating brass hands
+    const mainHandAngle = c.unleashed
+      ? c.handAngle * 1.4
+      : -Math.PI / 2 + Math.PI * 2 * ratio;
+    ctx.strokeStyle = c.unleashed || isUrgent ? 'rgba(248, 113, 113, 0.32)' : 'rgba(251, 191, 36, 0.22)';
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-Math.cos(mainHandAngle) * baseR * 0.12, -Math.sin(mainHandAngle) * baseR * 0.12);
+    ctx.lineTo(Math.cos(mainHandAngle) * baseR * 0.72, Math.sin(mainHandAngle) * baseR * 0.72);
+    ctx.stroke();
+
+    // Secondary fast counter-hand
+    const secHandAngle = c.handAngle * 0.7 - Math.PI / 2;
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.11)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(secHandAngle) * baseR * 0.48, Math.sin(secHandAngle) * baseR * 0.48);
+    ctx.stroke();
+    ctx.lineCap = 'butt';
+
+    // Center watermarked numeric timer
+    const displayText = c.unleashed ? '!' : String(Math.ceil(c.timeLeft));
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.round(baseR * 0.46)}px "IBM Plex Mono", monospace`;
+    ctx.fillStyle = c.unleashed || isUrgent
+      ? `rgba(248, 113, 113, ${0.22 + c.bellPulse * 0.32})`
+      : 'rgba(251, 191, 36, 0.13)';
+    ctx.fillText(displayText, 0, baseR * 0.03);
+
+    // Center pivot cap
+    ctx.fillStyle = c.unleashed || isUrgent ? 'rgba(239, 68, 68, 0.35)' : 'rgba(245, 158, 11, 0.25)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, 0, Math.PI * 2);
+    ctx.fill();
+
     ctx.restore();
   }
 
@@ -4126,6 +5126,142 @@ export class GameEngine {
     }
   }
 
+  private drawBossMechanisms(ctx: CanvasRenderingContext2D, b: BossEntity): void {
+    // Subtle energy conduit lines connecting unfinished mechanisms to the Boss shield
+    ctx.save();
+    for (const lever of this.bossLevers) {
+      ctx.strokeStyle = lever.pulled
+        ? 'rgba(16, 185, 129, 0.25)'
+        : 'rgba(244, 63, 94, 0.42)';
+      ctx.lineWidth = lever.pulled ? 2 : 2.5;
+      ctx.setLineDash(lever.pulled ? [] : [9, 9]);
+      ctx.lineDashOffset = -this.worldTime * 38;
+      ctx.beginPath();
+      ctx.moveTo(lever.x, lever.y - 30);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    for (const plate of this.bossPlates) {
+      ctx.strokeStyle = plate.completed
+        ? 'rgba(16, 185, 129, 0.35)'
+        : plate.unlocked
+        ? 'rgba(251, 191, 36, 0.48)'
+        : 'rgba(148, 163, 184, 0.25)';
+      ctx.lineWidth = plate.completed ? 3 : plate.unlocked ? 2.5 : 1.5;
+      ctx.setLineDash(plate.completed ? [] : [10, 8]);
+      ctx.lineDashOffset = -this.worldTime * 42;
+      ctx.beginPath();
+      ctx.moveTo(plate.x, plate.y - 10);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // Draw Pressure Plates
+    for (const plate of this.bossPlates) {
+      ctx.save();
+      ctx.translate(plate.x, plate.y);
+      const half = plate.w / 2;
+
+      if (plate.unlocked && !plate.completed) {
+        const beamAlpha = 0.08 + plate.progress * 0.28 + Math.sin(this.worldTime * 6) * 0.04;
+        const grad = ctx.createLinearGradient(0, -170, 0, 0);
+        grad.addColorStop(0, 'rgba(251, 191, 36, 0)');
+        grad.addColorStop(1, `rgba(251, 191, 36, ${beamAlpha})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(-half + 6, -170, plate.w - 12, 170);
+      }
+
+      // Base steel slab
+      ctx.fillStyle = '#1E293B';
+      ctx.strokeStyle = plate.completed
+        ? '#10B981'
+        : plate.unlocked
+        ? '#FBBF24'
+        : '#475569';
+      ctx.lineWidth = 2.5;
+      ctx.fillRect(-half, -10, plate.w, 12);
+      ctx.strokeRect(-half, -10, plate.w, 12);
+
+      // Charge fill bar along the slab
+      const fillRatio = plate.completed ? 1 : plate.progress;
+      if (fillRatio > 0) {
+        ctx.fillStyle = plate.completed ? '#10B981' : '#FDE047';
+        ctx.fillRect(-half + 3, -7, (plate.w - 6) * fillRatio, 6);
+      }
+
+      // Floating label above plate
+      ctx.textAlign = 'center';
+      ctx.font = '700 12px "IBM Plex Mono", monospace';
+      if (plate.completed) {
+        ctx.fillStyle = '#34D399';
+        ctx.fillText('АКТИВНА', 0, -22);
+      } else if (!plate.unlocked) {
+        ctx.fillStyle = '#94A3B8';
+        ctx.fillText('ЗАМОК (РЫЧАГИ)', 0, -22);
+      } else {
+        ctx.fillStyle = '#FDE047';
+        ctx.fillText(`${plate.label} ${Math.round(plate.progress * 100)}%`, 0, -22);
+      }
+      ctx.restore();
+    }
+
+    // Draw Physical Levers
+    for (const lever of this.bossLevers) {
+      ctx.save();
+      ctx.translate(lever.x, lever.y);
+
+      if (!lever.pulled) {
+        const pulse = 0.2 + Math.sin(this.worldTime * 6 + lever.id) * 0.1;
+        ctx.fillStyle = `rgba(244, 63, 94, ${pulse})`;
+        ctx.beginPath();
+        ctx.arc(0, -26, 28, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Lever base bracket
+      ctx.fillStyle = '#1E293B';
+      ctx.strokeStyle = lever.pulled ? '#10B981' : '#F43F5E';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(-20, 0);
+      ctx.lineTo(-14, -14);
+      ctx.lineTo(14, -14);
+      ctx.lineTo(20, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Rotating arm (-0.65 rad unpulled -> +0.65 rad pulled)
+      const angle = -0.65 + lever.anim * 1.3;
+      ctx.save();
+      ctx.translate(0, -10);
+      ctx.rotate(angle);
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(0, -34);
+      ctx.stroke();
+      ctx.fillStyle = lever.pulled ? '#10B981' : '#F43F5E';
+      ctx.beginPath();
+      ctx.arc(0, -36, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.textAlign = 'center';
+      ctx.font = '700 12px "IBM Plex Mono", monospace';
+      ctx.fillStyle = lever.pulled ? '#34D399' : '#FDA4AF';
+      ctx.fillText(lever.pulled ? 'ВКЛ' : lever.label, 0, -60);
+      ctx.restore();
+    }
+  }
+
   private drawOffscreenBeacon(ctx: CanvasRenderingContext2D, wx: number, wy: number, color: string, label: string): void {
     const sx = wx - this.camX;
     const sy = wy - this.camY;
@@ -4213,24 +5349,17 @@ export class GameEngine {
           hp: this.boss.hp,
           maxHp: this.boss.maxHp,
           phase: this.boss.phase,
-          shielded:
-            this.giftsCollected < this.giftsTotal ||
-            this.boss.shieldEyes > 0 ||
-            this.boss.shieldQte > 0,
+          shielded: this.boss.state !== 'exposed',
           shieldEyes: this.boss.shieldEyes,
           shieldQte: this.boss.shieldQte,
-          staggered: this.boss.state === 'stagger',
+          staggered: this.boss.state === 'stagger' || this.boss.state === 'exposed',
           giftsDone: this.giftsCollected,
           giftsNeeded: this.giftsTotal,
-          conditionDone: this.boss.shieldEyes === 0 && this.boss.shieldQte === 0,
+          conditionDone: this.isBossChallengeDone(),
           conditionLabel:
-            this.boss.shieldEyes === 0 && this.boss.shieldQte === 0
-              ? 'Условие выполнено!'
-              : this.boss.shieldEyes > 0 && this.boss.shieldQte > 0
-              ? `Око (${this.boss.shieldEyes}) + Надзор (${this.boss.shieldQte})`
-              : this.boss.shieldEyes > 0
-              ? `Закрой Око: ${this.boss.shieldEyes}`
-              : `Нажми Надзор: ${this.boss.shieldQte}`,
+            this.boss.state === 'exposed'
+              ? 'УДАРЬ / ПАРИРУЙ ЯДРО!'
+              : this.getBossConditionLabel(),
         }
       : null;
 
@@ -4302,6 +5431,7 @@ export class GameEngine {
         );
       })(),
       lastLevelPerfect: this.lastLevelPerfect,
+      isTrainingBoss: this.isTrainingBoss,
     });
   }
 }
