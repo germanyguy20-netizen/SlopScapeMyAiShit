@@ -236,6 +236,7 @@ export interface HudSnapshot {
   controlInverted: boolean;
   gamepadConnected: boolean;
   playerUnderGiftsHud: boolean;
+  lastLevelPerfect: boolean;
 }
 
 export interface SaveRecord {

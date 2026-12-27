@@ -131,6 +131,7 @@ export default function App() {
           draftAbilities={snap.draftAbilities}
           draftModifiers={snap.draftModifiers}
           abilityDraftsUsed={snap.abilityDraftsUsed}
+          perfectClear={snap.lastLevelPerfect}
           currentEnemyTiers={currentEnemyTiers}
           currentAbilityLevels={currentAbilityLevels}
           onConfirm={(enemies, ability, modifier) =>
@@ -188,6 +189,11 @@ export default function App() {
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0C1210]/86 backdrop-blur-sm p-6">
           <div className="w-full max-w-md bg-slate-900/95 border border-emerald-400/50 rounded-xl p-8 text-center space-y-6">
             <div className="space-y-1.5">
+              {snap.lastLevelPerfect && (
+                <div className="font-display text-xl tracking-wider text-amber-300 drop-shadow-[0_0_12px_rgba(251,191,36,0.4)]">
+                  ИДЕАЛЬНО
+                </div>
+              )}
               <p className="text-xs font-mono-num text-emerald-400">
                 Абсолют повержен · Все 10 уровней пройдены
               </p>

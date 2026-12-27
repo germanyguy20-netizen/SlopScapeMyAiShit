@@ -1,8 +1,84 @@
-// Synthesized Web Audio SFX engine for punchy game feedback with zero external assets.
+// Synthesized Web Audio SFX engine + uploaded MP3 track controller for all levels and exit climaxes.
+
+export interface MusicTrackConfig {
+  id: 'new_death' | 'former_gardens' | 'death_defiance';
+  title: string;
+  src: string;
+  exitStart: number;
+}
+
+export interface EarlyMusicTrackConfig {
+  id: 'kenophobia' | 'dimension' | 'new_death_early';
+  title: string;
+  src: string;
+}
+
+export const EARLY_MUSIC_TRACKS: readonly EarlyMusicTrackConfig[] = [
+  {
+    id: 'kenophobia',
+    title: 'Kenophobia',
+    src: '/assets/aistudio/DIGITAL_DESCENDANT_-_Kenophobia__SPOTISAVER__0586c979.mp3',
+  },
+  {
+    id: 'dimension',
+    title: 'Dimension',
+    src: '/assets/aistudio/DIGITAL_DESCENDANT_-_Dimension__SPOTISAVER__5a8931a9.mp3',
+  },
+  {
+    id: 'new_death_early',
+    title: 'A Delightful New Death (Early)',
+    src: '/assets/aistudio/DIGITAL_DESCENDANT_-_A_Delightful_New_Death__SPOTISAVER__4b41e7cb.mp3',
+  },
+] as const;
+
+export const MUSIC_TRACKS: readonly MusicTrackConfig[] = [
+  {
+    id: 'new_death',
+    title: 'A Delightful New Death',
+    src: '/assets/aistudio/A_Delightful_New_Death_86286f96.mp3',
+    exitStart: 286, // 4:46
+  },
+  {
+    id: 'former_gardens',
+    title: 'Former Gardens',
+    src: '/assets/aistudio/Former_Gardens_d883c9ee.mp3',
+    exitStart: 319, // 5:19
+  },
+  {
+    id: 'death_defiance',
+    title: 'Death Defiance',
+    src: '/assets/aistudio/Death_Defiance_c57cae57.mp3',
+    exitStart: 290, // 4:50
+  },
+] as const;
+
+export const BOSS_MUSIC_TRACK = {
+  id: 'find_your_flame',
+  title: 'Find your Flame',
+  src: '/assets/aistudio/DIGITAL_DESCENDANT_hongmika_-_Find_your_Flame__SPOTISAVER__.mp3',
+} as const;
+
+type MusicPool = 'early' | 'late' | 'boss';
+type MusicMode = 'none' | 'early' | 'main' | 'exit' | 'boss';
+
+const MAIN_VOLUME = 0.168;
+const EXIT_VOLUME = 0.216;
+const BOSS_VOLUME = 0.216;
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
+
+  private earlyAudioEls: (HTMLAudioElement | null)[] = EARLY_MUSIC_TRACKS.map(() => null);
+  private lateAudioEls: (HTMLAudioElement | null)[] = MUSIC_TRACKS.map(() => null);
+  private bossAudioEls: (HTMLAudioElement | null)[] = [null];
+  private currentPool: MusicPool | null = null;
+  private currentTrackIdx: number | null = null;
+  private lastEarlyTrackIdx = -1;
+  private lastMainTrackIdx = -1;
+  private musicMode: MusicMode = 'none';
+  private musicPaused = false;
+  private seekToken = 0;
 
   isMuted(): boolean {
     return this.muted;
@@ -10,21 +86,264 @@ export class SoundEngine {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
+    this.syncMusicMuteState();
   }
 
   toggleMute(): boolean {
     this.muted = !this.muted;
+    this.syncMusicMuteState();
     return this.muted;
   }
 
   unlock(): void {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      this.ctx = new AudioCtx();
+      if (AudioCtx) {
+        this.ctx = new AudioCtx();
+      }
     }
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
+    }
+    // Retry active track playback if autoplay was blocked prior to user gesture
+    if (this.musicMode !== 'none' && !this.musicPaused && !this.muted) {
+      const el = this.getActiveAudio();
+      if (el && el.paused) {
+        el.play().catch(() => {});
+      }
+    }
+  }
+
+  preloadMusic(): void {
+    if (typeof Audio === 'undefined') return;
+    for (let i = 0; i < EARLY_MUSIC_TRACKS.length; i++) {
+      this.getOrCreateAudio('early', i);
+    }
+    for (let i = 0; i < MUSIC_TRACKS.length; i++) {
+      this.getOrCreateAudio('late', i);
+    }
+    this.getOrCreateAudio('boss', 0);
+  }
+
+  playLevelMusic(level: number): void {
+    if (level >= 10) {
+      this.startTrack('boss', 0, 'boss', 0);
+      return;
+    }
+    if (level < 6) {
+      const preferred = Math.max(0, level - 1) % EARLY_MUSIC_TRACKS.length;
+      const idx = this.pickTrackIndex(EARLY_MUSIC_TRACKS.length, preferred, this.lastEarlyTrackIdx);
+      this.lastEarlyTrackIdx = idx;
+      this.startTrack('early', idx, 'early', 0);
+      return;
+    }
+    const preferred = (level - 6) % MUSIC_TRACKS.length;
+    const idx = this.pickTrackIndex(MUSIC_TRACKS.length, preferred, this.lastMainTrackIdx);
+    this.lastMainTrackIdx = idx;
+    this.startTrack('late', idx, 'main', 0);
+  }
+
+  playExitMusic(): void {
+    if (this.musicMode !== 'main' || this.currentPool !== 'late' || this.currentTrackIdx === null) {
+      return;
+    }
+    const idx = this.currentTrackIdx;
+    const startSec = MUSIC_TRACKS[idx].exitStart;
+    this.startTrack('late', idx, 'exit', startSec);
+  }
+
+  pauseMusic(): void {
+    this.musicPaused = true;
+    const el = this.getActiveAudio();
+    if (el && !el.paused) {
+      el.pause();
+    }
+  }
+
+  resumeMusic(): void {
+    this.musicPaused = false;
+    if (this.musicMode === 'none' || this.muted) return;
+    const el = this.getActiveAudio();
+    if (el && el.paused) {
+      el.play().catch(() => {});
+    }
+  }
+
+  stopMusic(): void {
+    this.seekToken += 1;
+    this.musicMode = 'none';
+    this.musicPaused = false;
+    this.forEachAudio((el) => {
+      if (!el.paused) el.pause();
+    });
+    this.currentPool = null;
+    this.currentTrackIdx = null;
+  }
+
+  private getPoolEls(pool: MusicPool): (HTMLAudioElement | null)[] {
+    if (pool === 'early') return this.earlyAudioEls;
+    if (pool === 'late') return this.lateAudioEls;
+    return this.bossAudioEls;
+  }
+
+  private getActiveAudio(): HTMLAudioElement | null {
+    if (this.currentPool === null || this.currentTrackIdx === null) return null;
+    return this.getPoolEls(this.currentPool)[this.currentTrackIdx] ?? null;
+  }
+
+  private forEachAudio(fn: (el: HTMLAudioElement, pool: MusicPool, idx: number) => void): void {
+    for (let i = 0; i < this.earlyAudioEls.length; i++) {
+      const el = this.earlyAudioEls[i];
+      if (el) fn(el, 'early', i);
+    }
+    for (let i = 0; i < this.lateAudioEls.length; i++) {
+      const el = this.lateAudioEls[i];
+      if (el) fn(el, 'late', i);
+    }
+    for (let i = 0; i < this.bossAudioEls.length; i++) {
+      const el = this.bossAudioEls[i];
+      if (el) fn(el, 'boss', i);
+    }
+  }
+
+  private pickTrackIndex(length: number, preferredIdx: number, avoidIdx: number): number {
+    if (preferredIdx !== avoidIdx || length <= 1) return preferredIdx;
+    return this.pickRandomTrackIndex(length, avoidIdx);
+  }
+
+  private pickRandomTrackIndex(length: number, avoidIdx: number): number {
+    const candidates: number[] = [];
+    for (let i = 0; i < length; i++) {
+      if (i !== avoidIdx) candidates.push(i);
+    }
+    if (candidates.length === 0) return 0;
+    return candidates[Math.floor(Math.random() * candidates.length)];
+  }
+
+  private getOrCreateAudio(pool: MusicPool, idx: number): HTMLAudioElement | null {
+    if (typeof Audio === 'undefined') return null;
+    const poolEls = this.getPoolEls(pool);
+    const existing = poolEls[idx];
+    if (existing) return existing;
+
+    const src =
+      pool === 'early'
+        ? EARLY_MUSIC_TRACKS[idx].src
+        : pool === 'late'
+          ? MUSIC_TRACKS[idx].src
+          : BOSS_MUSIC_TRACK.src;
+    const exitStart = pool === 'late' ? MUSIC_TRACKS[idx].exitStart : null;
+    const el = new Audio(src);
+    el.preload = 'auto';
+    el.muted = this.muted;
+    el.volume = MAIN_VOLUME;
+
+    el.addEventListener('timeupdate', () => {
+      if (exitStart === null) return;
+      if (this.currentPool !== pool || this.currentTrackIdx !== idx || this.musicMode !== 'main') return;
+      // Keep late-level playback inside the main section (before the exit climax)
+      if (el.currentTime >= exitStart - 0.35) {
+        try {
+          el.currentTime = 0;
+        } catch {
+          // ignore seek error before metadata
+        }
+      }
+    });
+
+    el.addEventListener('ended', () => {
+      if (this.currentPool !== pool || this.currentTrackIdx !== idx || this.musicMode === 'none' || this.musicPaused) {
+        return;
+      }
+      const restartAt = this.musicMode === 'exit' && exitStart !== null ? exitStart : 0;
+      try {
+        el.currentTime = restartAt;
+      } catch {
+        // ignore seek error
+      }
+      if (!this.muted) {
+        el.play().catch(() => {});
+      }
+    });
+
+    poolEls[idx] = el;
+    return el;
+  }
+
+  private startTrack(pool: MusicPool, idx: number, mode: Exclude<MusicMode, 'none'>, startSec: number): void {
+    const token = ++this.seekToken;
+    const targetVolume = mode === 'exit' ? EXIT_VOLUME : mode === 'boss' ? BOSS_VOLUME : MAIN_VOLUME;
+
+    // Pause any other playing track across all pools immediately
+    this.forEachAudio((other, otherPool, otherIdx) => {
+      if (otherPool === pool && otherIdx === idx) return;
+      if (!other.paused) {
+        other.pause();
+      }
+    });
+
+    this.currentPool = pool;
+    this.currentTrackIdx = idx;
+    this.musicMode = mode;
+    this.musicPaused = false;
+
+    const el = this.getOrCreateAudio(pool, idx);
+    if (!el) return;
+
+    el.volume = targetVolume;
+    el.muted = this.muted;
+
+    const seekAndPlay = () => {
+      if (
+        this.seekToken !== token ||
+        this.currentPool !== pool ||
+        this.currentTrackIdx !== idx ||
+        this.musicMode !== mode
+      ) {
+        return;
+      }
+      try {
+        const clampedStart =
+          Number.isFinite(el.duration) && el.duration > 0
+            ? Math.min(Math.max(0, startSec), Math.max(0, el.duration - 1))
+            : startSec;
+        if (Math.abs(el.currentTime - clampedStart) > 0.4) {
+          el.currentTime = clampedStart;
+        }
+      } catch {
+        // ignore seek failure if media not seekable yet
+      }
+      if (!this.musicPaused && !this.muted) {
+        el.play().catch(() => {});
+      }
+    };
+
+    if (el.readyState >= 1) {
+      seekAndPlay();
+    } else {
+      const onLoaded = () => {
+        el.removeEventListener('loadedmetadata', onLoaded);
+        seekAndPlay();
+      };
+      el.addEventListener('loadedmetadata', onLoaded);
+      // Kick off loading if not started
+      if (el.networkState === 0) {
+        el.load();
+      }
+    }
+  }
+
+  private syncMusicMuteState(): void {
+    this.forEachAudio((el) => {
+      el.muted = this.muted;
+    });
+    if (this.musicMode === 'none' || this.musicPaused) return;
+    const active = this.getActiveAudio();
+    if (!active) return;
+    if (this.muted) {
+      if (!active.paused) active.pause();
+    } else if (active.paused) {
+      active.play().catch(() => {});
     }
   }
 
@@ -95,6 +414,12 @@ export class SoundEngine {
     const base = scale[Math.min(scale.length - 1, Math.max(0, combo - 1))];
     this.tone(base, base * 1.01, 0.14, 'triangle', 0.11);
     this.tone(base * 1.5, base * 1.52, 0.18, 'sine', 0.08, 0.045);
+  }
+
+  heal(): void {
+    this.tone(523.25, 659.25, 0.18, 'sine', 0.12);
+    this.tone(659.25, 880, 0.24, 'triangle', 0.1, 0.07);
+    this.tone(1046.5, 1174.66, 0.28, 'sine', 0.08, 0.14);
   }
 
   portalSpawn(): void {

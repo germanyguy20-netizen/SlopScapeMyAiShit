@@ -69,6 +69,14 @@ interface GiftEntity {
   armTimer?: number;
 }
 
+interface HeartEntity {
+  id: number;
+  x: number;
+  y: number;
+  baseY: number;
+  phase: number;
+}
+
 interface DasherEntity {
   x: number;
   y: number;
@@ -307,8 +315,11 @@ export class GameEngine {
   // Entities
   private nextId = 1;
   private gifts: GiftEntity[] = [];
+  private hearts: HeartEntity[] = [];
   private giftsTotal = 4;
   private giftsCollected = 0;
+  private tookDamageThisLevel = false;
+  private lastLevelPerfect = false;
   private exitPos: Vec2 | null = null;
   private exitPulse = 0;
 
@@ -426,6 +437,7 @@ export class GameEngine {
     window.removeEventListener('gamepaddisconnected', this.handleGamepadDisconnectedBound);
     this.canvas.removeEventListener('contextmenu', this.handleContextMenuBound);
     this.canvas.removeEventListener('mousedown', this.handleMouseDownBound);
+    this.sound.stopMusic();
   }
 
   private loadSave(): void {
@@ -505,6 +517,7 @@ export class GameEngine {
 
   startNewRun(): void {
     this.sound.unlock();
+    this.sound.preloadMusic();
     this.level = 1;
     this.score = 0;
     this.parryCount = 0;
@@ -515,6 +528,8 @@ export class GameEngine {
     this.lastDamageBy = null;
     this.timeSlowTimer = 0;
     this.controlInvertTimer = 0;
+    this.tookDamageThisLevel = false;
+    this.lastLevelPerfect = false;
 
     this.player.maxHp = 4;
     this.player.hp = 4;
@@ -547,10 +562,12 @@ export class GameEngine {
     if (this.phase === 'PLAYING') {
       this.phase = 'PAUSED';
       this.keys.clear();
+      this.sound.pauseMusic();
       this.emitSnapshot();
     } else if (this.phase === 'PAUSED') {
       this.phase = 'PLAYING';
       this.lastTs = performance.now();
+      this.sound.resumeMusic();
       this.emitSnapshot();
     }
   }
@@ -558,6 +575,7 @@ export class GameEngine {
   returnToTitle(): void {
     this.phase = 'TITLE';
     this.keys.clear();
+    this.sound.stopMusic();
     this.clearTransients();
     this.setupTitleBackdrop();
     this.emitSnapshot();
@@ -606,11 +624,6 @@ export class GameEngine {
         eliteSquadApplied = true;
       }
     }
-    // Gentle heal between stages if low
-    if (this.player.hp < this.player.maxHp && this.level % 3 === 0) {
-      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
-    }
-
     this.level += 1;
     this.loadLevel(this.level);
     this.phase = 'PLAYING';
@@ -790,6 +803,7 @@ export class GameEngine {
     this.playerTrail = [];
     this.trailSampleTimer = 0;
     this.boss = null;
+    this.hearts = [];
     this.exitPos = null;
     this.controlInvertTimer = 0;
     this.timeSlowTimer = 0;
@@ -825,12 +839,18 @@ export class GameEngine {
     this.camY = this.player.y - this.viewH / 2;
     this.clampCamera();
 
+    const heartChance = lvl > 1 && this.lastLevelPerfect ? 0.66 : 0.33;
+    this.tookDamageThisLevel = false;
+
+    this.sound.playLevelMusic(lvl);
+
     if (lvl >= MAX_LEVELS) {
       this.gifts = [];
       this.giftsTotal = 0;
       this.giftsCollected = 0;
       this.initBoss();
       this.setupBossPhase(1);
+      this.maybeSpawnHeart(heartChance, []);
       return;
     }
 
@@ -855,6 +875,8 @@ export class GameEngine {
       baseY: a.y,
       phase: idx * 0.9,
     }));
+
+    this.maybeSpawnHeart(heartChance, this.gifts);
 
     // Initialize enemies with staggered start timers so player gets 1.4s to read the arena
     this.enemyTimers.clear();
@@ -909,7 +931,7 @@ export class GameEngine {
         const count = Math.min(2, tier);
         for (let i = 0; i < count; i++) {
           this.echoes.push({
-            delay: 1.85 + i * 1.25,
+            delay: 0.95 + i * 0.72,
             x: this.player.x,
             y: this.player.y,
             facing: 1,
@@ -1637,6 +1659,7 @@ export class GameEngine {
     this.updateMovingPlatforms(threatDt);
     this.updatePlayer(dt);
     this.updateGifts(dt);
+    this.updateHearts(dt);
     const exited = this.updateExit(dt);
     if (exited || this.phase !== 'PLAYING') return;
 
@@ -1943,6 +1966,7 @@ export class GameEngine {
     if (p.hp <= 0) return;
 
     p.hp -= 1;
+    this.tookDamageThisLevel = true;
     const vit = this.abilities.get('vitality') ?? 0;
     p.invuln = 1.35 + vit * 0.25;
     p.vx = knockX;
@@ -1961,6 +1985,7 @@ export class GameEngine {
       this.deaths += 1;
       this.phase = 'GAME_OVER';
       this.keys.clear();
+      this.sound.stopMusic();
       this.updateSaveOnEnd(false);
     }
     this.emitSnapshot();
@@ -2072,6 +2097,48 @@ export class GameEngine {
     }
   }
 
+  private maybeSpawnHeart(chance: number, occupied: Vec2[]): void {
+    if (Math.random() >= chance) return;
+    const safeAnchors = this.blueprint.giftAnchors.filter((a) => this.isSpotClearOfWalls(a.x, a.y));
+    if (safeAnchors.length === 0) return;
+    const awayFromSpawn = safeAnchors.filter(
+      (a) => Math.hypot(a.x - this.blueprint.spawn.x, a.y - this.blueprint.spawn.y) > 160
+    );
+    const pool = awayFromSpawn.length > 0 ? awayFromSpawn : safeAnchors;
+    const free = pool.filter((a) => occupied.every((o) => Math.hypot(o.x - a.x, o.y - a.y) > 85));
+    const pickFrom = free.length > 0 ? free : pool;
+    const chosen = pickFrom[Math.floor(Math.random() * pickFrom.length)];
+    this.hearts.push({
+      id: this.nextId++,
+      x: chosen.x,
+      y: chosen.y,
+      baseY: chosen.y,
+      phase: Math.random() * Math.PI * 2,
+    });
+  }
+
+  private updateHearts(dt: number): void {
+    if (this.hearts.length === 0) return;
+    const px = this.player.x + this.player.w / 2;
+    const py = this.player.y + this.player.h / 2;
+
+    for (let i = this.hearts.length - 1; i >= 0; i--) {
+      const h = this.hearts[i];
+      h.phase += dt * 3.4;
+      h.y = h.baseY + Math.sin(h.phase) * 7;
+
+      if (this.player.hp < this.player.maxHp && Math.hypot(px - h.x, py - h.y) < 36) {
+        this.hearts.splice(i, 1);
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
+        this.sound.heal();
+        this.spawnParticles(h.x, h.y, '#FB7185', 18, 220, 180);
+        this.spawnShockwave(h.x, h.y, 72, '#FB7185', 3.5);
+        this.spawnFloatingText(h.x, h.y - 22, '+1 HP', '#FB7185', 20);
+        this.emitSnapshot();
+      }
+    }
+  }
+
   private spawnExitPortal(): void {
     const px = this.player.x + this.player.w / 2;
     const py = this.player.y + this.player.h / 2;
@@ -2083,6 +2150,7 @@ export class GameEngine {
     const chosen = pickFrom[Math.floor(Math.random() * pickFrom.length)];
     this.exitPos = { x: chosen.x, y: chosen.y };
     this.sound.portalSpawn();
+    this.sound.playExitMusic();
     this.shake(5, 0.16);
     this.spawnShockwave(chosen.x, chosen.y, 130, '#10B981', 5);
     this.showBanner('ВЫХОД ОТКРЫТ! Беги к зелёному порталу!', 'emerald', 3.0);
@@ -2102,6 +2170,9 @@ export class GameEngine {
         this.writeSave();
       }
 
+      const perfect = !this.tookDamageThisLevel;
+      this.lastLevelPerfect = perfect;
+
       // Skip Draft before Final Boss (level 9 -> level 10 directly!)
       if (this.level === MAX_LEVELS - 1) {
         this.activeModifiers.clear();
@@ -2113,14 +2184,14 @@ export class GameEngine {
           }
           this.tempBoostedEnemies = [];
         }
-        if (this.player.hp < this.player.maxHp) {
-          this.player.hp = Math.min(this.player.maxHp, this.player.hp + 1);
-        }
         this.level = MAX_LEVELS;
         this.loadLevel(MAX_LEVELS);
         this.phase = 'PLAYING';
         this.keys.clear();
         this.sound.bossPhase();
+        if (perfect) {
+          this.showBanner('ИДЕАЛЬНО · ФАЗА 1 · Собери 6 подарков и закрой 2 Ока!', 'gold', 3.6);
+        }
         this.emitSnapshot();
         return true;
       }
@@ -2128,6 +2199,7 @@ export class GameEngine {
       this.prepareDraft();
       this.phase = 'DRAFT';
       this.keys.clear();
+      this.sound.stopMusic();
       this.emitSnapshot();
       return true;
     }
@@ -2982,7 +3054,13 @@ export class GameEngine {
       this.ghosts = [];
       this.blot = null;
       this.blotTargetSplats = [];
-      this.showBanner('АБСОЛЮТ ПОВЕРЖЕН!', 'gold', 3.0);
+      this.lastLevelPerfect = !this.tookDamageThisLevel;
+      this.showBanner(
+        this.lastLevelPerfect ? 'ИДЕАЛЬНО! АБСОЛЮТ ПОВЕРЖЕН!' : 'АБСОЛЮТ ПОВЕРЖЕН!',
+        'gold',
+        3.0,
+      );
+      this.sound.stopMusic();
       this.sound.victory();
     }
     this.emitSnapshot();
@@ -3396,6 +3474,11 @@ export class GameEngine {
       this.drawGift(ctx, g);
     }
 
+    // Healing hearts
+    for (const h of this.hearts) {
+      this.drawHeart(ctx, h);
+    }
+
     // Lasers
     for (const l of this.lasers) {
       if (!l.fired) {
@@ -3633,6 +3716,9 @@ export class GameEngine {
     for (const g of this.gifts) {
       punch(g.x, g.y, 56);
     }
+    for (const h of this.hearts) {
+      punch(h.x, h.y, 68);
+    }
     if (this.exitPos) {
       punch(this.exitPos.x, this.exitPos.y, 108);
     }
@@ -3644,6 +3730,49 @@ export class GameEngine {
     }
 
     ctx.drawImage(this.darknessCanvas, 0, 0, this.viewW, this.viewH);
+  }
+
+  private drawHeart(ctx: CanvasRenderingContext2D, h: HeartEntity): void {
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    const pulse = 1 + Math.sin(this.worldTime * 6 + h.id) * 0.08;
+    const fullHp = this.player.hp >= this.player.maxHp;
+    if (fullHp) ctx.globalAlpha = 0.72;
+
+    // Soft glowing halo
+    ctx.fillStyle = 'rgba(244, 63, 94, 0.2)';
+    ctx.beginPath();
+    ctx.arc(0, 0, 24 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(251, 113, 133, 0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 19 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Crisp vector heart
+    ctx.scale(pulse, pulse);
+    ctx.fillStyle = '#F43F5E';
+    ctx.strokeStyle = '#FECDD3';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, 10);
+    ctx.bezierCurveTo(-15, 1, -15, -12, -6.5, -12);
+    ctx.bezierCurveTo(-2, -12, 0, -8.5, 0, -6.5);
+    ctx.bezierCurveTo(0, -8.5, 2, -12, 6.5, -12);
+    ctx.bezierCurveTo(15, -12, 15, 1, 0, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Tiny glossy highlight
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.beginPath();
+    ctx.ellipse(-5.5, -6, 2.6, 1.5, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
   }
 
   private drawGift(ctx: CanvasRenderingContext2D, g: GiftEntity): void {
@@ -4164,14 +4293,15 @@ export class GameEngine {
         const pTopY = this.player.y - this.camY;
         const pBottomY = this.player.y + this.player.h - this.camY;
         const panelHalfW = 195;
-        const panelTopY = this.viewH - 122;
-        const panelBottomY = this.viewH - 10;
+        const panelTopY = this.viewH - 96;
+        const panelBottomY = this.viewH - 2;
         return (
           Math.abs(pCenterX - this.viewW / 2) < panelHalfW &&
           pBottomY > panelTopY &&
           pTopY < panelBottomY
         );
       })(),
+      lastLevelPerfect: this.lastLevelPerfect,
     });
   }
 }

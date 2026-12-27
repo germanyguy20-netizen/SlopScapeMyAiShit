@@ -11,6 +11,7 @@ interface DraftScreenProps {
   draftAbilities: AbilityId[];
   draftModifiers: ModifierId[];
   abilityDraftsUsed: number;
+  perfectClear: boolean;
   currentEnemyTiers: Map<EnemyId, number>;
   currentAbilityLevels: Map<AbilityId, number>;
   onConfirm: (
@@ -28,6 +29,7 @@ export function DraftScreen({
   draftAbilities,
   draftModifiers,
   abilityDraftsUsed,
+  perfectClear,
   currentEnemyTiers,
   currentAbilityLevels,
   onConfirm,
@@ -147,8 +149,14 @@ export function DraftScreen({
       <div className="w-full max-w-4xl my-auto flex flex-col gap-5">
         {/* Header */}
         <div className="text-center space-y-1.5">
+          {perfectClear && (
+            <div className="font-display text-2xl sm:text-3xl tracking-wider text-amber-300 drop-shadow-[0_0_16px_rgba(251,191,36,0.45)]">
+              ИДЕАЛЬНО
+            </div>
+          )}
           <p className="text-xs font-mono-num text-emerald-400">
             Уровень {clearedLevel} пройден
+            {perfectClear ? ' без урона · Шанс сердца: 66%' : ''}
             {hasModifierStep ? ' · Усложнение' : ''} · Далее:{' '}
             {nextLevel >= 10 ? 'Финальный босс (Уровень 10)' : `Уровень ${nextLevel}`}
             {hasAbilityStep
