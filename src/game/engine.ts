@@ -975,7 +975,6 @@ export class GameEngine {
       this.giftsCollected = 0;
       this.initBoss();
       this.setupBossPhase(1);
-      this.maybeSpawnHeart(heartChance, []);
       return;
     }
 
@@ -1140,6 +1139,7 @@ export class GameEngine {
     this.blot = null;
     this.blotTargetSplats = [];
     this.gifts = [];
+    this.hearts = [];
     this.ghosts = [];
     this.bossLevers = [];
     this.bossPlates = [];
@@ -1188,6 +1188,7 @@ export class GameEngine {
       );
       this.showBanner('ФАЗА 3: КОЛЛАПС · 10 подарков, 2 рычага → плита в центре!', 'crimson', 4.0);
     }
+    this.maybeSpawnHeart(1.0, [...this.gifts, ...this.bossLevers, ...this.bossPlates]);
     this.emitSnapshot();
   }
 
@@ -3326,14 +3327,15 @@ export class GameEngine {
             });
             // Boss retaliates with an expanding ring of orbs
             if (this.boss.state !== 'dying' && this.boss.state !== 'exposed') {
-              const count = this.boss.phase === 3 ? 10 : 8;
+              const count = 8;
+              const orbSpd = this.boss.phase === 3 ? 330 : 410;
               for (let k = 0; k < count; k++) {
                 const ang = (k / count) * Math.PI * 2;
                 this.projectiles.push({
                   x: this.boss.x + Math.cos(ang) * this.boss.radius,
                   y: this.boss.y + Math.sin(ang) * this.boss.radius,
-                  vx: Math.cos(ang) * 410,
-                  vy: Math.sin(ang) * 410,
+                  vx: Math.cos(ang) * orbSpd,
+                  vy: Math.sin(ang) * orbSpd,
                   radius: 11,
                   color: k % 3 === 0 ? '#FDE047' : '#EF4444',
                   friendly: false,
@@ -3459,23 +3461,23 @@ export class GameEngine {
 
     if (chosen === 'cataclysm') {
       b.state = 'cataclysm';
-      b.stateTimer = 2.65;
-      b.spiralShotTimer = 0.1;
+      b.stateTimer = 3.15;
+      b.spiralShotTimer = 0.22;
       this.sound.telegraph('laser');
       return;
     }
     if (chosen === 'collapse_vortex') {
       b.state = 'collapse_vortex';
-      b.stateTimer = 2.85;
-      b.spiralShotTimer = 0.12;
+      b.stateTimer = 2.3;
+      b.spiralShotTimer = 0.22;
       this.sound.bossPhase();
       this.spawnShockwave(this.blueprint.width / 2, 460, 260, '#EF4444', 6);
       return;
     }
     if (chosen === 'guillotine') {
       b.state = 'guillotine';
-      b.stateTimer = 2.45;
-      b.spiralShotTimer = 0.12;
+      b.stateTimer = 2.9;
+      b.spiralShotTimer = 0.22;
       this.sound.telegraph('stop');
       return;
     }
@@ -3557,7 +3559,7 @@ export class GameEngine {
     const b = this.boss;
     if (!b) return;
 
-    b.rot += dt * (b.state === 'exposed' ? 0.6 : b.phase === 3 ? 3.8 : b.phase === 2 ? 2.5 : 1.5);
+    b.rot += dt * (b.state === 'exposed' ? 0.6 : b.phase === 3 ? 3.0 : b.phase === 2 ? 2.5 : 1.5);
     b.pulsePhase += realDt * 5.2;
     if (b.flashTimer > 0) b.flashTimer -= realDt;
 
@@ -3632,7 +3634,7 @@ export class GameEngine {
     // Periodic platform pressure so you can't camp safely on decks or plates
     b.hazardTimer -= dt;
     if (b.hazardTimer <= 0) {
-      b.hazardTimer = b.phase === 3 ? 2.6 : b.phase === 2 ? 3.5 : 4.5;
+      b.hazardTimer = b.phase === 3 ? 3.25 : b.phase === 2 ? 3.5 : 4.5;
       if (Math.random() < 0.55) {
         this.spawnSpike();
       } else {
@@ -3643,7 +3645,7 @@ export class GameEngine {
     // Harassment attention checks (eyes, QTE, stop/jump, blot)
     b.attentionTimer -= dt;
     if (b.attentionTimer <= 0) {
-      b.attentionTimer = b.phase === 3 ? 3.2 : b.phase === 2 ? 4.0 : 4.8;
+      b.attentionTimer = b.phase === 3 ? 4.0 : b.phase === 2 ? 4.0 : 4.8;
       const roll = Math.random();
       if (roll < 0.25 && this.eyePopups.length < 1) {
         this.spawnEyePopup(true);
@@ -3651,7 +3653,7 @@ export class GameEngine {
         this.spawnQtePrompt(true);
       } else if (roll < 0.75 && !this.stopCheck && !this.jumpCheck) {
         this.spawnStopCheck(true);
-      } else if (roll < 0.92 && !this.stopCheck && !this.jumpCheck) {
+      } else if (b.phase !== 3 && roll < 0.92 && !this.stopCheck && !this.jumpCheck) {
         this.spawnJumpCheck(true);
       }
     }
@@ -3663,13 +3665,13 @@ export class GameEngine {
       b.vy *= 0.88;
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 0.38 : b.phase === 2 ? 0.52 : 0.68;
+        b.stateTimer = b.phase === 3 ? 0.48 : b.phase === 2 ? 0.52 : 0.68;
       }
       return;
     }
 
     if (b.state === 'hover') {
-      const hoverX = this.blueprint.width / 2 + Math.sin(this.worldTime * (b.phase === 3 ? 1.8 : 1.35)) * 460;
+      const hoverX = this.blueprint.width / 2 + Math.sin(this.worldTime * (b.phase === 3 ? 1.44 : 1.35)) * 460;
       const hoverY = 205 + Math.cos(this.worldTime * 2.1) * 58;
       b.x += (hoverX - b.x) * Math.min(1, dt * 4.2);
       b.y += (hoverY - b.y) * Math.min(1, dt * 4.2);
@@ -3685,7 +3687,7 @@ export class GameEngine {
         b.state = 'dash';
         b.stateTimer = 0.44;
         const ang = Math.atan2(b.targetY - b.y, b.targetX - b.x);
-        const spd = b.phase === 3 ? 1180 : b.phase === 2 ? 1080 : 980;
+        const spd = b.phase === 3 ? 945 : b.phase === 2 ? 1080 : 980;
         b.vx = Math.cos(ang) * spd;
         b.vy = Math.sin(ang) * spd;
         this.sound.dash();
@@ -3734,14 +3736,14 @@ export class GameEngine {
         b.dashComboLeft -= 1;
         if (b.dashComboLeft > 0) {
           b.state = 'aim_dash';
-          b.stateTimer = b.phase === 3 ? 0.36 : 0.44;
+          b.stateTimer = b.phase === 3 ? 0.45 : 0.44;
           b.targetX = px;
           b.targetY = py;
           b.dashHitDone = false;
           this.sound.telegraph('dash');
         } else {
           b.state = 'hover';
-          b.stateTimer = b.phase === 3 ? 0.4 : b.phase === 2 ? 0.54 : 0.72;
+          b.stateTimer = b.phase === 3 ? 0.5 : b.phase === 2 ? 0.54 : 0.72;
         }
       }
     } else if (b.state === 'aim_slam') {
@@ -3772,7 +3774,7 @@ export class GameEngine {
         this.rumble(0.7, 0.95, 220);
         this.spawnShockwave(b.x, 916, 180, '#F97316', 7);
         this.spawnParticles(b.x, 912, '#F97316', 28, 380, 260);
-        const waveSpd = b.phase === 3 ? 660 : b.phase === 2 ? 590 : 530;
+        const waveSpd = b.phase === 3 ? 528 : b.phase === 2 ? 590 : 530;
         this.bossWaves.push(
           { x: b.x - 40, y: 920, vx: -waveSpd, w: 34, h: 74, life: 2.2, parried: false },
           { x: b.x + 40, y: 920, vx: waveSpd, w: 34, h: 74, life: 2.2, parried: false },
@@ -3781,7 +3783,7 @@ export class GameEngine {
           this.spawnSpike();
         }
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 0.45 : 0.65;
+        b.stateTimer = b.phase === 3 ? 0.56 : 0.65;
       }
     } else if (b.state === 'charge_sweep') {
       const cx = this.blueprint.width / 2;
@@ -3790,7 +3792,7 @@ export class GameEngine {
       b.y += (cy - b.y) * Math.min(1, dt * 6.5);
       if (b.stateTimer <= 0) {
         b.state = 'sweep';
-        b.stateTimer = b.phase === 3 ? 2.55 : 2.15;
+        b.stateTimer = b.phase === 3 ? 2.05 : 2.15;
         this.sound.laserFire();
         this.shake(7, 0.2);
       }
@@ -3816,7 +3818,7 @@ export class GameEngine {
       }
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 0.4 : 0.6;
+        b.stateTimer = b.phase === 3 ? 0.5 : 0.6;
       }
     } else if (b.state === 'spiral') {
       const hoverX = this.blueprint.width / 2 + Math.sin(this.worldTime * 1.4) * 260;
@@ -3824,10 +3826,10 @@ export class GameEngine {
       b.y += (260 - b.y) * Math.min(1, dt * 3.5);
       b.spiralShotTimer -= dt;
       if (b.spiralShotTimer <= 0) {
-        b.spiralShotTimer = b.phase === 3 ? 0.16 : b.phase === 2 ? 0.2 : 0.25;
+        b.spiralShotTimer = b.phase === 3 ? 0.2 : b.phase === 2 ? 0.2 : 0.25;
         const arms = b.phase === 3 ? 4 : 3;
         const base = this.worldTime * 3.4;
-        const spd = b.phase === 3 ? 480 : 410;
+        const spd = b.phase === 3 ? 385 : 410;
         for (let i = 0; i < arms; i++) {
           const ang = base + (i / arms) * Math.PI * 2;
           const isParryOrb = i === 0 && Math.floor(this.worldTime * 4) % 2 === 0;
@@ -3846,7 +3848,7 @@ export class GameEngine {
       }
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 0.4 : 0.58;
+        b.stateTimer = b.phase === 3 ? 0.5 : 0.58;
       }
     } else if (b.state === 'cataclysm') {
       // Phase 3 Exclusive #1: 3 staggered sky-pillar meteor barrages sweeping the arena
@@ -3855,20 +3857,21 @@ export class GameEngine {
       b.spiralShotTimer -= dt;
       if (b.spiralShotTimer <= 0 && b.phaseAttackStep < 3) {
         b.phaseAttackStep += 1;
-        b.spiralShotTimer = 0.72;
+        b.spiralShotTimer = 0.9;
         const stepOffset = (b.phaseAttackStep - 2) * 140;
         const centerX = Math.max(180, Math.min(this.blueprint.width - 180, px + stepOffset * 0.45));
-        this.spawnLaser('v', centerX);
-        this.spawnLaser('v', Math.max(100, centerX - 380));
-        this.spawnLaser('v', Math.min(this.blueprint.width - 100, centerX + 380));
-        this.spawnLaser('v', Math.max(100, centerX - 720));
-        this.spawnLaser('v', Math.min(this.blueprint.width - 100, centerX + 720));
-        this.spawnMine(px + (Math.random() - 0.5) * 160, Math.min(860, py));
+        this.spawnLaser('v', Math.max(100, centerX - 190));
+        this.spawnLaser('v', Math.min(this.blueprint.width - 100, centerX + 190));
+        this.spawnLaser('v', Math.max(100, centerX - 560));
+        this.spawnLaser('v', Math.min(this.blueprint.width - 100, centerX + 560));
+        if (b.phaseAttackStep !== 2) {
+          this.spawnMine(px + (Math.random() - 0.5) * 160, Math.min(860, py));
+        }
         this.shake(6, 0.14);
       }
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = 0.4;
+        b.stateTimer = 0.5;
       }
     } else if (b.state === 'collapse_vortex') {
       // Phase 3 Exclusive #2: Gravity Vortex pulls player inward while firing counter-rotating rings
@@ -3881,7 +3884,7 @@ export class GameEngine {
       const dy = b.y - py;
       const dist = Math.hypot(dx, dy);
       if (dist > b.radius + 18 && dist < 860 && this.player.dashActive <= 0) {
-        const pull = 250 * dt;
+        const pull = 200 * dt;
         this.player.vx += (dx / dist) * pull * 3.1;
         this.player.vy += (dy / dist) * pull * 1.4;
       } else if (dist <= b.radius + 14) {
@@ -3897,18 +3900,18 @@ export class GameEngine {
 
       b.spiralShotTimer -= dt;
       if (b.spiralShotTimer <= 0) {
-        b.spiralShotTimer = 0.34;
+        b.spiralShotTimer = 0.42;
         b.phaseAttackStep += 1;
-        const count = 8;
+        const count = 6;
         const spin = b.phaseAttackStep * (b.phaseAttackStep % 2 === 0 ? 0.39 : -0.39);
         for (let i = 0; i < count; i++) {
           const ang = spin + (i / count) * Math.PI * 2;
-          const isParryOrb = i === 0 || i === 4;
+          const isParryOrb = i === 0 || i === 3;
           this.projectiles.push({
             x: b.x + Math.cos(ang) * (b.radius + 6),
             y: b.y + Math.sin(ang) * (b.radius + 6),
-            vx: Math.cos(ang) * 445,
-            vy: Math.sin(ang) * 445,
+            vx: Math.cos(ang) * 356,
+            vy: Math.sin(ang) * 356,
             radius: isParryOrb ? 13 : 10,
             color: isParryOrb ? '#FDE047' : '#F43F5E',
             friendly: false,
@@ -3928,7 +3931,7 @@ export class GameEngine {
 
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = 0.42;
+        b.stateTimer = 0.52;
       }
     } else if (b.state === 'guillotine') {
       // Phase 3 Exclusive #3: Closing pincer waves from BOTH walls + alternating laser cage
@@ -3938,11 +3941,11 @@ export class GameEngine {
       b.spiralShotTimer -= dt;
       if (b.spiralShotTimer <= 0 && b.phaseAttackStep < 2) {
         b.phaseAttackStep += 1;
-        b.spiralShotTimer = 0.95;
+        b.spiralShotTimer = 1.18;
         // Closing pincer shockwave walls racing toward center from both edges!
         this.bossWaves.push(
-          { x: 70, y: 920, vx: 620, w: 36, h: 78, life: 2.2, parried: false },
-          { x: this.blueprint.width - 70, y: 920, vx: -620, w: 36, h: 78, life: 2.2, parried: false },
+          { x: 70, y: 920, vx: 496, w: 36, h: 78, life: 2.6, parried: false },
+          { x: this.blueprint.width - 70, y: 920, vx: -496, w: 36, h: 78, life: 2.6, parried: false },
         );
         if (b.phaseAttackStep === 1) {
           this.spawnLaser('h', 540);
@@ -3950,19 +3953,18 @@ export class GameEngine {
         } else {
           this.spawnLaser('h', 410);
           this.spawnLaser('h', 690);
-          this.spawnLaser('v', px);
         }
         this.sound.bossSlam();
         this.shake(10, 0.2);
       }
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = 0.4;
+        b.stateTimer = 0.5;
       }
     } else {
       if (b.stateTimer <= 0) {
         b.state = 'hover';
-        b.stateTimer = b.phase === 3 ? 0.4 : 0.65;
+        b.stateTimer = b.phase === 3 ? 0.5 : 0.65;
       }
     }
   }
